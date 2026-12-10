@@ -63,7 +63,7 @@ Then, inside Claude Code, enter your Orangebox agent key (kept in your system's 
 
 ```mermaid
 flowchart LR
-    A["Claude Code wants to run<br><code>git push origin main</code>"] --> B{"Risky?"}
+    A["Claude Code wants to run<br>git push origin main"] --> B{"Risky?"}
     B -- "no" --> C["Runs, and is recorded"]
     B -- "yes" --> D["Request in Orangebox<br>+ email + desktop notification"]
     D --> E{"A person answers"}
