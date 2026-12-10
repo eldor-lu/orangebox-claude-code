@@ -1,14 +1,14 @@
 {
   "name": "orangebox",
   "displayName": "Orangebox",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "The black box for Claude Code: records what the agent does (never your prompts), asks a person in Orangebox before risky actions, and honours the kill switch.",
   "author": {
     "name": "Eldor Digital Advisory",
     "email": "hello@eldor.lu",
     "url": "https://eldor.lu"
   },
-  "homepage": "https://eldor.lu/orangebox/",
+  "homepage": "https://eldor.lu/orangebox/#claude-code",
   "license": "MIT",
   "keywords": [
     "audit",
@@ -57,5 +57,10 @@
       "default": false
     }
   },
-  "repository": "https://github.com/eldor-lu/orangebox-claude-code"
+  "repository": "https://github.com/eldor-lu/orangebox-claude-code",
+  "network": {
+    "hosts": [
+      "orangebox.eldor.lu"
+    ]
+  }
 }

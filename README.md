@@ -10,7 +10,7 @@ Every action recorded · risky actions approved by a person · a kill switch whe
 <br>
 
 <img src="https://img.shields.io/badge/Claude_Code-plugin-D97757?style=for-the-badge&logo=claude&logoColor=white" alt="Claude Code plugin">
-<img src="https://img.shields.io/badge/version-0.1.4-a94a22?style=for-the-badge" alt="Version 0.1.4">
+<img src="https://img.shields.io/badge/version-0.1.5-a94a22?style=for-the-badge" alt="Version 0.1.5">
 <img src="https://img.shields.io/badge/Node.js-18%2B-5FA04E?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Node.js 18+">
 <img src="https://img.shields.io/badge/licence-MIT-2e2520?style=for-the-badge" alt="MIT licence">
 <br>
@@ -94,6 +94,10 @@ flowchart LR
 | Model, tokens and cost | |
 
 If Orangebox can't be reached, ordinary work continues and records wait on your machine; risky actions are refused, because they can't be approved.
+
+Every call the plugin makes, every file it reads or writes and every program it starts is listed in
+[What this plugin runs, sends and reads](plugins/orangebox/README.md#what-this-plugin-runs-sends-and-reads).
+Privacy notice: [eldor.lu/legal.html#claude-code-plugin](https://eldor.lu/legal.html#claude-code-plugin).
 
 ## 📦 Inside this repository
 

@@ -20,7 +20,7 @@ import { homedir, hostname, userInfo } from "node:os";
 import { basename, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const VERSION = "0.1.4";
+export const VERSION = "0.1.5";
 const CONTACT = "https://eldor.lu/orangebox/";
 
 // ----------------------------------------------------------------------------- configuration
@@ -92,6 +92,8 @@ export function mask(text) {
     .replace(/(:\/\/[^:\/\s]+:)[^@\s]+@/g, "$1•••@");
 }
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+/** A reason typed by a person in Orangebox, passed on as quoted information (one line, 200 chars). */
+const said = (r) => (r ? ` (reason they gave: "${clip(String(r).replace(/\s+/g, " ").replace(/"/g, "'"), 200)}")` : "");
 
 /** Tell the person at the keyboard right away (macOS / Linux desktop notification; never fails). */
 export function notify(title, message, url, open) {
@@ -384,7 +386,7 @@ async function onSession(cfg, hook) {
   if (status.paused) {
     out({
       systemMessage: `Orangebox: ${cfg.agentId} is paused (kill switch) by ${status.paused_by || "an admin"}. Claude Code can't take actions until it is resumed.`,
-      hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: `This agent is paused in Orangebox by ${status.paused_by || "an admin"}${status.reason ? ` (${status.reason})` : ""}. Do not try to work around it; tell the user.` },
+      hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: `This agent is paused in Orangebox by ${status.paused_by || "an admin"}${said(status.reason)}. Do not try to work around it; tell the user.` },
     });
     return;
   }
@@ -416,7 +418,7 @@ async function onPre(cfg, hook) {
       reasoning: `Refused: the agent is paused in Orangebox by ${status.paused_by || "an admin"}.`,
       authorization: { type: "none" }, outcome: "blocked",
     }));
-    return deny(`Orangebox: this agent is paused (kill switch) by ${status.paused_by || "an admin"}${status.reason ? `: ${status.reason}` : ""}. Do not take actions or work around this; tell the user.`);
+    return deny(`Orangebox: this agent is paused (kill switch) by ${status.paused_by || "an admin"}${said(status.reason)}. Do not take actions or work around this; tell the user.`);
   }
   if (!rules.length) return;
 
@@ -451,7 +453,7 @@ async function onPre(cfg, hook) {
         rule_checked: rules.map((r) => ({ rule_id: r.id, rule: r.rule, passed: true, detail: `Denied by ${a.decided_by}; not run.` })),
         authorization: { type: "none" }, outcome: "blocked",
       }));
-      return deny(`Orangebox: ${a.decided_by} denied this${a.reason ? `: ${a.reason}` : ""}. Do not run it or work around it; tell the user.`);
+      return deny(`Orangebox: ${a.decided_by} denied this${said(a.reason)}. Do not run it or work around it; tell the user.`);
     }
     delete state[fp];  // expired or withdrawn: ask again
   }
@@ -479,7 +481,7 @@ async function onPre(cfg, hook) {
   state[fp] = { id: a.approval_id, url: a.url, at: Date.now() };
   writeJson(approvalsFile(cfg), state);
   if (a.status === "denied") {  // paused agents are refused at once
-    return deny(`Orangebox refused this straight away: ${a.reason || "the agent is paused"}. Tell the user.`);
+    return deny(`Orangebox refused this straight away because the agent is paused${said(a.reason)}. Tell the user.`);
   }
 
   notify("Orangebox: approval needed", `${rules.map((r) => r.id).join(", ")} · ${d.line}`, a.url, cfg.openApprovals);
@@ -504,7 +506,7 @@ async function onPre(cfg, hook) {
         rule_checked: rules.map((r) => ({ rule_id: r.id, rule: r.rule, passed: true, detail: `${now.status} by ${now.decided_by || "nobody"}; not run.` })),
         authorization: { type: "none" }, outcome: "blocked",
       }));
-      return deny(`Orangebox: ${now.decided_by || "nobody"} ${now.status} this${now.reason ? `: ${now.reason}` : ""}. Do not run it; tell the user.`);
+      return deny(`Orangebox: ${now.decided_by || "nobody"} ${now.status} this${said(now.reason)}. Do not run it; tell the user.`);
     }
   }
   return deny(`Orangebox: this needs a person's approval (${rules.map((r) => r.id).join(", ")}). Request sent: ${a.url} . Tell the user to approve it there (it stays open ${cfg.minutes} min), then ask you to try again.`);
