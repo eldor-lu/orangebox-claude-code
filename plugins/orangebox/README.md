@@ -1,0 +1,81 @@
+# Orangebox for Claude Code
+
+The black box for Claude Code. Every action the agent takes (commands it runs, files it edits or creates, actions in
+connected tools) is recorded in [Orangebox](https://eldor.lu/orangebox/), risky actions wait for a person's approval,
+and an admin can pause the agent with the kill switch.
+
+**Tokens and cost:** each record carries the tokens of the AI calls since the previous record (read from Claude
+Code's own session log) and their price at Anthropic's API list prices. On a Claude subscription that is the
+equivalent API price, not what you pay.
+
+**Never recorded:** your prompts, file contents, command output. Things that look like tokens or passwords are masked
+in commands before anything leaves your machine.
+
+## You need an Orangebox agent key
+
+Orangebox is a service by Eldor Digital Advisory, Luxembourg. Keys are created by an admin of your organisation under
+**Team & keys → Agent keys**. No organisation yet? [Request a pilot](https://eldor.lu/orangebox/). Without a key the
+plugin records nothing and says so once per session.
+
+## Install
+
+From the marketplace:
+
+```bash
+claude plugin marketplace add eldor-lu/orangebox-claude-code
+claude plugin install orangebox@orangebox
+```
+
+To try a copy without installing it, unpack the zip and point Claude Code at the folder (loading the zip itself
+does not run the hooks):
+
+```bash
+unzip -o orangebox-claude-code.zip -d ~/orangebox-plugin
+claude --plugin-dir ~/orangebox-plugin
+```
+
+Then, inside Claude Code, enter your key (stored in your system's secure credential store):
+
+```
+/plugin configure orangebox
+```
+
+Or set `ORANGEBOX_API_KEY` in the environment Claude Code runs in (handy for CI).
+
+## What needs a person's approval
+
+| Rule | Example |
+|---|---|
+| G1 Push to main/master, or force-push | `git push origin main`, `git push -f`, `git push` while on main |
+| G2 Recursive delete | `rm -rf build/` |
+| G3 Drop or truncate database tables | `DROP TABLE customers`, also through connected database tools |
+| G4 Destroy cloud or cluster resources | `terraform destroy`, `kubectl delete`, `aws … delete-…` |
+| G5 Read or change secret files | `.env`, `*.pem`, `id_rsa`, `credentials.json` (not `.env.example`) |
+| G6 Publish packages, images or releases | `npm publish`, `docker push`, `gh release create` |
+
+The plugin sends the request to Orangebox ("Waiting for you"; admins also get an email), shows a desktop notification
+on this computer, and waits up to a minute.
+If a person approves in that time, the action runs. Otherwise Claude is told the request is waiting, with the link;
+once it's approved, ask Claude to try again. Denied: it's not run, and Claude is told why. Requests stay open for
+30 minutes by default.
+
+## Settings (`/plugin configure orangebox`)
+
+| Setting | Default | |
+|---|---|---|
+| Agent key | | required |
+| Orangebox address | `https://orangebox.eldor.lu` | change only for a self-hosted Orangebox |
+| Agent name | `claude-code` | every project is recorded under this name, with the project on each record |
+| Minutes to answer an approval | 30 | |
+| Open approval requests in the browser | off | handy when you approve your own requests |
+| Also record reads and searches | off | |
+
+Environment variables `ORANGEBOX_API_KEY`, `ORANGEBOX_URL`, `ORANGEBOX_AGENT_ID`, `ORANGEBOX_APPROVAL_MINUTES` and
+`ORANGEBOX_OPEN_APPROVALS` and `ORANGEBOX_RECORD_READS` work too.
+
+## If Orangebox can't be reached
+
+Ordinary actions go ahead and their records wait in a queue on your machine, sent at the next session. Risky actions
+are refused, because they can't be approved. If the agent is paused in Orangebox, every action is refused.
+
+Requires Node.js 18 or newer. MIT licence.

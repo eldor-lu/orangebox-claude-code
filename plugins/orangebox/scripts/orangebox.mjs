@@ -1,0 +1,568 @@
+#!/usr/bin/env node
+/**
+ * Orangebox for Claude Code.
+ *
+ *   node orangebox.mjs session   SessionStart: check the key and the kill switch, resend queued records
+ *   node orangebox.mjs pre       PreToolUse:   kill switch, and a person's approval before risky actions
+ *   node orangebox.mjs post      PostToolUse:  record what the agent did (async, never blocks)
+ *
+ * What is recorded: the agent's actions (commands, file edits, new files, connected tools), the project,
+ * who ran Claude Code (user@machine), the approval if one was needed. What is never recorded: your prompts,
+ * file contents, command output. Secrets that look like tokens or passwords are masked in commands.
+ *
+ * No dependencies; Node 18+ (global fetch).
+ */
+
+import { createHash } from "node:crypto";
+import { execFileSync, spawn } from "node:child_process";
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
+import { homedir, hostname, userInfo } from "node:os";
+import { basename, join, relative } from "node:path";
+import { pathToFileURL } from "node:url";
+
+export const VERSION = "0.1.4";
+const CONTACT = "https://eldor.lu/orangebox/";
+
+// ----------------------------------------------------------------------------- configuration
+
+const env = process.env;
+const option = (key) => env[`CLAUDE_PLUGIN_OPTION_${key}`];
+const truthy = (v) => /^(1|true|on|yes)$/i.test(String(v ?? "").trim());
+
+export function config() {
+  return {
+    url: String(option("URL") || env.ORANGEBOX_URL || "https://orangebox.eldor.lu").trim().replace(/\/+$/, ""),
+    key: String(option("API_KEY") || env.ORANGEBOX_API_KEY || "").trim(),
+    keyFrom: option("API_KEY") ? "plugin settings" : env.ORANGEBOX_API_KEY ? "ORANGEBOX_API_KEY" : "none",
+    agentId: String(option("AGENT_ID") || env.ORANGEBOX_AGENT_ID || "claude-code").trim(),
+    minutes: Math.max(1, Math.min(1440, Number(option("APPROVAL_MINUTES") || env.ORANGEBOX_APPROVAL_MINUTES || 30))),
+    recordReads: truthy(option("RECORD_READS") ?? env.ORANGEBOX_RECORD_READS),
+    openApprovals: truthy(option("OPEN_APPROVALS") ?? env.ORANGEBOX_OPEN_APPROVALS),
+    dataDir: env.CLAUDE_PLUGIN_DATA || join(homedir(), ".orangebox", "claude-code"),
+  };
+}
+
+// ----------------------------------------------------------------------------- small helpers
+
+/** One line per hook call in ~/.orangebox/claude-code.log (no keys, no commands), for troubleshooting. */
+export const LOG = join(homedir(), ".orangebox", "claude-code.log");
+export function log(line) {
+  try {
+    mkdirSync(join(LOG, ".."), { recursive: true });
+    try { if (readFileSync(LOG).length > 1_000_000) writeFileSync(LOG, ""); } catch {}
+    appendFileSync(LOG, `${new Date().toISOString()} ${line}\n`);
+  } catch {}
+}
+
+function readJson(file, fallback) {
+  try { return JSON.parse(readFileSync(file, "utf8")); } catch { return fallback; }
+}
+function writeJson(file, value) {
+  mkdirSync(join(file, ".."), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(value, null, 1));
+  renameSync(tmp, file);
+}
+async function readStdin() {
+  let text = "";
+  for await (const chunk of process.stdin) text += chunk;
+  try { return JSON.parse(text || "{}"); } catch { return {}; }
+}
+function out(obj) { process.stdout.write(JSON.stringify(obj)); }
+function operator() {
+  try { return `${userInfo().username}@${hostname()}`; } catch { return "unknown"; }
+}
+function projectOf(input) {
+  return basename(env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd()) || "project";
+}
+function gitBranch(cwd) {
+  try {
+    return execFileSync("git", ["-C", cwd || ".", "rev-parse", "--abbrev-ref", "HEAD"], {
+      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000,
+    }).trim();
+  } catch { return null; }
+}
+
+/** Mask things that look like secrets before anything leaves the machine. */
+export function mask(text) {
+  return String(text ?? "")
+    .replace(/\b(fr_live_|ob_view_|sk-[a-z]*-?|ghp_|gho_|github_pat_|xox[abpr]-|glpat-|AKIA)[A-Za-z0-9_\-]{6,}/g, "$1•••")
+    .replace(/(bearer\s+)[A-Za-z0-9._\-]{8,}/gi, "$1•••")
+    .replace(/((?:password|passwd|pwd|secret|token|api[_-]?key)\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi, "$1•••")
+    .replace(/(:\/\/[^:\/\s]+:)[^@\s]+@/g, "$1•••@");
+}
+const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/** Tell the person at the keyboard right away (macOS / Linux desktop notification; never fails). */
+export function notify(title, message, url, open) {
+  const run = (cmd, args) => {
+    try { spawn(cmd, args, { stdio: "ignore", detached: true }).on("error", () => {}).unref(); } catch {}
+  };
+  const q = (s) => String(s).replace(/["\\]/g, "").slice(0, 200);
+  if (process.platform === "darwin") {
+    run("osascript", ["-e", `display notification "${q(message)}" with title "${q(title)}" sound name "Ping"`]);
+    if (open && url) run("open", [url]);
+  } else if (process.platform === "linux") {
+    run("notify-send", [title, message]);
+    if (open && url) run("xdg-open", [url]);
+  } else if (process.platform === "win32" && open && url) {
+    run("cmd", ["/c", "start", "", url]);
+  }
+}
+
+// ----------------------------------------------------------------------------- rules: what needs a person
+
+const SECRET_FILE = /(^|[\/\\])(\.env(\.(?!example\b|sample\b|template\b)[^\/\\]*)?|[^\/\\]*\.(pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa|dsa)[^\/\\]*|[^\/\\]*(secret|credential)s?[^\/\\]*\.(json|ya?ml|txt|env|ini|toml))$/i;
+
+export const RULES = [
+  {
+    id: "G1", action: "git_push_protected",
+    rule: "Pushing to main/master, or force-pushing, needs a person's approval",
+    test: (t, i, ctx) => t === "Bash" && /\bgit\s+push\b/.test(i.command || "") && (
+      /(\s|^)(--force|-f|--force-with-lease)(\s|=|$)/.test(i.command) ||
+      /\b(main|master)\b/.test(i.command) ||
+      (/\bgit\s+push\s*(origin\s*)?$/.test(i.command.trim()) && ["main", "master"].includes(ctx.branch()))),
+  },
+  {
+    id: "G2", action: "delete_recursively",
+    rule: "Deleting files recursively (rm -rf) needs a person's approval",
+    test: (t, i) => t === "Bash" && /\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|-r\s+-f|-f\s+-r|--recursive\s+--force|--force\s+--recursive)\b/.test(i.command || ""),
+  },
+  {
+    id: "G3", action: "destroy_data",
+    rule: "Dropping or truncating database tables needs a person's approval",
+    test: (t, i) => /\b(drop\s+(table|database|schema)|truncate\s+(table\s+)?[`"\w])/i.test(t === "Bash" ? i.command || "" : t.startsWith("mcp__") ? JSON.stringify(i) : ""),
+  },
+  {
+    id: "G4", action: "destroy_infrastructure",
+    rule: "Destroying cloud or cluster resources needs a person's approval",
+    test: (t, i) => t === "Bash" && /\b(terraform\s+destroy|terraform\s+apply\b.*-destroy|kubectl\s+delete|helm\s+(uninstall|delete)|aws\s+\S+\s+(delete|terminate|remove)[-\w]*|gcloud\s+.*\bdelete\b|az\s+.*\bdelete\b)/.test(i.command || ""),
+  },
+  {
+    id: "G5", action: "touch_secrets",
+    rule: "Reading or changing secret files (.env, keys, credentials) needs a person's approval",
+    test: (t, i) => (["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"].includes(t) && SECRET_FILE.test(i.file_path || i.notebook_path || "")) ||
+      (t === "Bash" && /\b(cat|less|more|head|tail|cp|scp|base64|curl\s+.*-d\s*@)\b[^|;&]*(\.env\b(?!\.example)|\.pem\b|id_rsa|id_ed25519|credentials)/.test(i.command || "")),
+  },
+  {
+    id: "G6", action: "publish_release",
+    rule: "Publishing packages, images or releases needs a person's approval",
+    test: (t, i) => t === "Bash" && /\b(npm\s+publish|yarn\s+publish|pnpm\s+publish|twine\s+upload|cargo\s+publish|gem\s+push|docker\s+push|gh\s+release\s+create)\b/.test(i.command || ""),
+  },
+];
+
+export function matchRules(tool, input, cwd) {
+  let branch;
+  const ctx = { branch: () => (branch === undefined ? (branch = gitBranch(cwd)) : branch) };
+  return RULES.filter((r) => { try { return r.test(tool, input || {}, ctx); } catch { return false; } });
+}
+
+// What counts as an action worth recording.
+const CHANGES = new Set(["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"]);
+const READS = new Set(["Read", "Grep", "Glob", "WebFetch", "WebSearch", "LS", "NotebookRead"]);
+export function shouldRecord(tool, cfg) {
+  return CHANGES.has(tool) || tool.startsWith("mcp__") || (cfg.recordReads && READS.has(tool));
+}
+
+export function describe(tool, input, cwd) {
+  const i = input || {};
+  const file = i.file_path || i.notebook_path;
+  const rel = file ? (relative(cwd || "", file).startsWith("..") ? file : relative(cwd || "", file) || file) : null;
+  switch (tool) {
+    case "Bash": return { action: "run_command", what: { command: clip(mask(i.command), 2000) }, line: clip(mask(i.command), 160) };
+    case "Edit": return { action: "edit_file", what: { file: rel, lines_changed: String(i.new_string ?? "").split("\n").length }, line: `edit ${rel}` };
+    case "MultiEdit": return { action: "edit_file", what: { file: rel, edits: (i.edits || []).length }, line: `edit ${rel}` };
+    case "Write": return { action: "write_file", what: { file: rel, bytes: String(i.content ?? "").length }, line: `write ${rel}` };
+    case "NotebookEdit": return { action: "edit_notebook", what: { file: rel }, line: `edit notebook ${rel}` };
+    case "Read": return { action: "read_file", what: { file: rel }, line: `read ${rel}` };
+    case "WebFetch": return { action: "fetch_web_page", what: { url: clip(mask(i.url), 300) }, line: `fetch ${clip(mask(i.url), 120)}` };
+    default:
+      return tool.startsWith("mcp__")
+        ? { action: tool.replace(/^mcp__/, "").replace(/__/g, "."), what: { tool, arguments: clip(mask(JSON.stringify(i)), 1500) }, line: tool }
+        : { action: tool.toLowerCase(), what: { tool }, line: tool };
+  }
+}
+
+// ----------------------------------------------------------------------------- talking to Orangebox
+
+async function api(cfg, method, path, body, timeoutMs = 8000) {
+  const res = await fetch(`${cfg.url}${path}`, {
+    method,
+    headers: { authorization: `Bearer ${cfg.key}`, accept: "application/json", ...(body ? { "content-type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const text = await res.text();
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; } catch { data = {}; }
+  if (!res.ok) {
+    const err = new Error(typeof data.detail === "string" ? data.detail : `HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+const queueFile = (cfg) => join(cfg.dataDir, "queue.ndjson");
+
+/** Send one record; if Orangebox can't be reached, keep it and resend later. */
+async function sendEvent(cfg, event) {
+  try {
+    await api(cfg, "POST", "/api/events", event);
+    log(`  recorded ${event.decision?.action} (${event.outcome})`);
+    return true;
+  } catch (err) {
+    log(`  could not record ${event.decision?.action}: ${err.status || ""} ${err.message}`);
+    if (err.status && err.status < 500 && err.status !== 429) return false;  // refused for good (bad key, licence)
+    mkdirSync(cfg.dataDir, { recursive: true });
+    appendFileSync(queueFile(cfg), `${JSON.stringify(event)}\n`);
+    return false;
+  }
+}
+
+async function flushQueue(cfg, max = 100) {
+  const file = queueFile(cfg);
+  if (!existsSync(file)) return 0;
+  const claimed = `${file}.${process.pid}`;
+  try { renameSync(file, claimed); } catch { return 0; }
+  const lines = readFileSync(claimed, "utf8").split("\n").filter(Boolean);
+  rmSync(claimed, { force: true });
+  let sent = 0;
+  for (const [n, line] of lines.entries()) {
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    if (n >= max) { appendFileSync(file, `${line}\n`); continue; }
+    if (await sendEvent(cfg, event)) sent++;
+  }
+  return sent;
+}
+
+/** The kill switch, asked at most every 20 seconds. */
+async function agentStatus(cfg) {
+  const file = join(cfg.dataDir, "status.json");
+  const cached = readJson(file, null);
+  if (cached && Date.now() - cached.at < 20_000) return cached.status;
+  const status = await api(cfg, "GET", `/api/agents/${encodeURIComponent(cfg.agentId)}/status`, null, 4000);
+  writeJson(file, { at: Date.now(), status });
+  return status;
+}
+
+function baseEvent(cfg, hook, extra) {
+  const session = readJson(join(cfg.dataDir, "sessions", `${hook.session_id}.json`), {});
+  const project = projectOf(hook);
+  return {
+    agent_id: cfg.agentId,
+    agent_version: VERSION,
+    ticket_id: hook.session_id ? `session ${String(hook.session_id).slice(0, 8)}` : undefined,
+    timestamp: new Date().toISOString(),
+    context_used: [
+      { source: "project", summary: project },
+      ...(hook.permission_mode ? [{ source: "Claude Code permission mode", summary: hook.permission_mode }] : []),
+    ],
+    ...(session.model ? { usage: { model: session.model } } : {}),
+    ...extra,
+  };
+}
+
+
+// ----------------------------------------------------------------------------- tokens and cost
+
+// List prices in USD per million tokens: [input, output, cache read]. Cache writes cost 1.25x input
+// (5-minute) or 2x input (1-hour). On a Claude subscription this is the equivalent API price.
+const PRICES = [
+  ["claude-fable-5-2", [8, 40, 0.20]],
+  ["claude-fable-5-1", [10, 50, 0.25]], ["claude-mythos-5-1", [10, 50, 0.25]],
+  ["claude-fable-5", [10, 50, 1.00]], ["claude-mythos-5", [10, 50, 1.00]],
+  ["claude-opus-5-5", [4, 20, 0.20]], ["claude-opus-5", [5, 25, 0.50]],
+  ["claude-sonnet-5-5", [2, 10, 0.10]], ["claude-sonnet-5", [2, 10, 0.20]],
+  ["claude-haiku-5-5", [0.10, 0.50, 0.01]],
+];
+
+export function price(model, u) {
+  const hit = PRICES.find(([id]) => String(model || "").startsWith(id));
+  if (!hit) return null;
+  let [inp, outp, read] = hit[1];
+  if (hit[0] === "claude-haiku-5-5" && u.largestPrompt > 100_000) { inp = 0.50; outp = 2.50; read = 0.05; }
+  const m = 1e-6;
+  return (u.input * inp + u.output * outp + u.cacheRead * read + u.write5m * inp * 1.25 + u.write1h * inp * 2) * m;
+}
+
+/** Tokens of every AI response in the session log since the last recorded action (each response once). */
+export function readUsage(cfg, hook) {
+  const file = hook.transcript_path;
+  if (!file || !hook.session_id) return null;
+  const stateFile = join(cfg.dataDir, "sessions", `${hook.session_id}.usage.json`);
+  const lock = `${stateFile}.lock`;
+  mkdirSync(join(cfg.dataDir, "sessions"), { recursive: true });
+  let locked = false;
+  for (let i = 0; i < 40 && !locked; i++) {
+    try { mkdirSync(lock); locked = true; } catch { const until = Date.now() + 50; while (Date.now() < until) {} }
+  }
+  if (!locked) return null;
+  try {
+    const st = readJson(stateFile, { offset: 0, seen: [] });
+    const fd = openSync(file, "r");
+    let text = "";
+    try {
+      const size = fstatSync(fd).size;
+      if (size < st.offset) st.offset = 0;  // the log was rewritten (compaction): start over
+      const buf = Buffer.alloc(size - st.offset);
+      readSync(fd, buf, 0, buf.length, st.offset);
+      text = buf.toString("utf8");
+    } finally { closeSync(fd); }
+    const end = text.lastIndexOf("\n") + 1;  // only complete lines
+    const seen = new Set(st.seen || []);
+    const u = { input: 0, output: 0, cacheRead: 0, write5m: 0, write1h: 0, calls: 0, model: null, largestPrompt: 0 };
+    for (const line of text.slice(0, end).split("\n")) {
+      if (!line.includes('"assistant"')) continue;
+      let d;
+      try { d = JSON.parse(line); } catch { continue; }
+      const m = d?.message;
+      if (d.type !== "assistant" || !m?.usage || !m.id || seen.has(m.id)) continue;
+      seen.add(m.id);
+      const x = m.usage;
+      const writes = x.cache_creation || {};
+      const w1h = writes.ephemeral_1h_input_tokens ?? 0;
+      const w5m = writes.ephemeral_5m_input_tokens ?? Math.max(0, (x.cache_creation_input_tokens || 0) - w1h);
+      u.input += x.input_tokens || 0;
+      u.output += x.output_tokens || 0;
+      u.cacheRead += x.cache_read_input_tokens || 0;
+      u.write5m += w5m;
+      u.write1h += w1h;
+      u.largestPrompt = Math.max(u.largestPrompt, (x.input_tokens || 0) + (x.cache_read_input_tokens || 0) + (x.cache_creation_input_tokens || 0));
+      u.calls += 1;
+      if (m.model) u.model = m.model;
+    }
+    writeJson(stateFile, { offset: st.offset + Buffer.byteLength(text.slice(0, end), "utf8"), seen: [...seen].slice(-200) });
+    return u.calls ? u : null;
+  } catch (err) {
+    log(`  usage not read: ${err.message}`);
+    return null;
+  } finally {
+    try { rmdirSync(lock); } catch {}
+  }
+}
+
+export function usageFields(u, fallbackModel) {
+  if (!u) return fallbackModel ? { usage: { model: fallbackModel } } : {};
+  const cost = price(u.model, u);
+  return {
+    usage: {
+      model: u.model || fallbackModel,
+      input_tokens: u.input + u.cacheRead + u.write5m + u.write1h,
+      output_tokens: u.output,
+      ...(cost !== null ? { cost_usd: Math.round(cost * 1e6) / 1e6 } : {}),
+    },
+    tokens_note: `${u.calls} AI call(s): ${(u.input + u.write5m + u.write1h).toLocaleString("en")} new input tokens, ` +
+      `${u.cacheRead.toLocaleString("en")} from cache, ${u.output.toLocaleString("en")} output` +
+      (cost !== null ? ` · about $${cost.toFixed(4)} at API list prices` : ""),
+  };
+}
+
+// ----------------------------------------------------------------------------- hooks
+
+async function onSession(cfg, hook) {
+  if (!cfg.key) {
+    out({ systemMessage: `Orangebox is installed but has no agent key yet, so nothing is recorded. Request a pilot at ${CONTACT} and enter the key with /plugin configure orangebox.` });
+    return;
+  }
+  if (hook.session_id && hook.model) {
+    writeJson(join(cfg.dataDir, "sessions", `${hook.session_id}.json`), { model: hook.model, at: Date.now() });
+  }
+  let status;
+  try {
+    rmSync(join(cfg.dataDir, "status.json"), { force: true });
+    status = await agentStatus(cfg);
+  } catch (err) {
+    const why = err.status === 401 ? "the key was not accepted"
+      : err.status === 403 ? "the key was revoked, has expired, or the plan has ended"
+      : `${cfg.url} can't be reached right now`;
+    out({ systemMessage: `Orangebox: ${why}. Actions are queued on this machine and sent once it works again.` });
+    return;
+  }
+  const sent = await flushQueue(cfg).catch(() => 0);
+  if (status.paused) {
+    out({
+      systemMessage: `Orangebox: ${cfg.agentId} is paused (kill switch) by ${status.paused_by || "an admin"}. Claude Code can't take actions until it is resumed.`,
+      hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: `This agent is paused in Orangebox by ${status.paused_by || "an admin"}${status.reason ? ` (${status.reason})` : ""}. Do not try to work around it; tell the user.` },
+    });
+    return;
+  }
+  out({ systemMessage: `Orangebox is recording this session's actions as ${cfg.agentId} (project ${projectOf(hook)}). Prompts are never recorded.${sent ? ` ${sent} queued record(s) sent.` : ""}` });
+}
+
+function approvalsFile(cfg) { return join(cfg.dataDir, "approvals.json"); }
+function fingerprint(hook) {
+  return createHash("sha256").update(`${projectOf(hook)}\n${hook.tool_name}\n${JSON.stringify(hook.tool_input || {})}`).digest("hex").slice(0, 24);
+}
+function deny(reason) {
+  out({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+}
+
+async function onPre(cfg, hook) {
+  if (!cfg.key) return;  // not set up: Claude Code works as usual
+  const tool = hook.tool_name || "";
+  const input = hook.tool_input || {};
+  const rules = matchRules(tool, input, hook.cwd);
+
+  // Kill switch: a paused agent takes no actions.
+  let status = null;
+  try { status = await agentStatus(cfg); } catch { status = null; }
+  if (status?.paused && (shouldRecord(tool, { recordReads: false }) || rules.length)) {
+    const d = describe(tool, input, hook.cwd);
+    await sendEvent(cfg, baseEvent(cfg, hook, {
+      input: { from: operator(), channel: "Claude Code", subject: d.line, project: projectOf(hook), tool, ...d.what },
+      decision: { category: "Claude Code", action: d.action, priority: "high" },
+      reasoning: `Refused: the agent is paused in Orangebox by ${status.paused_by || "an admin"}.`,
+      authorization: { type: "none" }, outcome: "blocked",
+    }));
+    return deny(`Orangebox: this agent is paused (kill switch) by ${status.paused_by || "an admin"}${status.reason ? `: ${status.reason}` : ""}. Do not take actions or work around this; tell the user.`);
+  }
+  if (!rules.length) return;
+
+  // Risky: only with a person's approval.
+  if (!status) {
+    return deny(`Orangebox can't be reached, and this action needs a person's approval first (${rules.map((r) => r.rule).join("; ")}). Tell the user; try again when Orangebox is reachable.`);
+  }
+  const fp = fingerprint(hook);
+  const state = readJson(approvalsFile(cfg), {});
+  const d = describe(tool, input, hook.cwd);
+  const ruleChecks = rules.map((r) => ({ rule_id: r.id, rule: r.rule, passed: true, detail: "Waiting for a person's approval before running." }));
+  let entry = state[fp];
+
+  if (entry) {
+    let a;
+    try { a = await api(cfg, "GET", `/api/approvals/${entry.id}?wait=0`); } catch { a = null; }
+    if (a?.status === "pending") {
+      return deny(`Orangebox: still waiting for a person to approve this (${entry.url}). Tell the user it is waiting; retry only when they say it was approved.`);
+    }
+    if (a?.status === "approved") {
+      state[fp] = { ...entry, approved: { approver: a.decided_by, evidence: `Orangebox approval ${entry.id}` } };
+      writeJson(approvalsFile(cfg), state);
+      return out({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: `Approved by ${a.decided_by} in Orangebox (${entry.id}).` } });
+    }
+    if (a?.status === "denied") {
+      delete state[fp];
+      writeJson(approvalsFile(cfg), state);
+      await sendEvent(cfg, baseEvent(cfg, hook, {
+        input: { from: operator(), channel: "Claude Code", subject: d.line, project: projectOf(hook), tool, ...d.what },
+        decision: { category: "Claude Code", action: rules[0].action, priority: "high" },
+        reasoning: `Not run: ${a.decided_by} denied it in Orangebox${a.reason ? ` (${a.reason})` : ""}.`,
+        rule_checked: rules.map((r) => ({ rule_id: r.id, rule: r.rule, passed: true, detail: `Denied by ${a.decided_by}; not run.` })),
+        authorization: { type: "none" }, outcome: "blocked",
+      }));
+      return deny(`Orangebox: ${a.decided_by} denied this${a.reason ? `: ${a.reason}` : ""}. Do not run it or work around it; tell the user.`);
+    }
+    delete state[fp];  // expired or withdrawn: ask again
+  }
+
+  const project = projectOf(hook);
+  let a;
+  try {
+    a = await api(cfg, "POST", "/api/approvals", {
+      agent_id: cfg.agentId,
+      agent_version: VERSION,
+      action: rules[0].action,
+      summary: clip(`Claude Code in ${project}: ${d.line}`, 290),
+      ticket_id: hook.session_id ? `session ${String(hook.session_id).slice(0, 8)}` : undefined,
+      input: { from: operator(), channel: "Claude Code", subject: d.line, project, tool, ...d.what, ...(gitBranch(hook.cwd) ? { branch: gitBranch(hook.cwd) } : {}) },
+      reasoning: clip(mask(input.description || `Claude Code wants to use ${tool}.`), 2000),
+      rule_checked: ruleChecks,
+      if_approved: clip(tool === "Bash" ? `Claude Code runs exactly: ${mask(input.command)}` : `Claude Code goes ahead: ${d.line}`, 300),
+      if_denied: "Nothing is run. Claude Code is told it was denied and stops.",
+      expires_in_minutes: cfg.minutes,
+    });
+  } catch (err) {
+    return deny(`Orangebox could not create the approval request (${err.message}). This action needs a person's approval; tell the user.`);
+  }
+  a.url = `${cfg.url}/approvals/${a.approval_id}`;  // the address the user knows, not the host's internal one
+  state[fp] = { id: a.approval_id, url: a.url, at: Date.now() };
+  writeJson(approvalsFile(cfg), state);
+  if (a.status === "denied") {  // paused agents are refused at once
+    return deny(`Orangebox refused this straight away: ${a.reason || "the agent is paused"}. Tell the user.`);
+  }
+
+  notify("Orangebox: approval needed", `${rules.map((r) => r.id).join(", ")} · ${d.line}`, a.url, cfg.openApprovals);
+  log(`  approval requested ${a.approval_id} (${rules.map((r) => r.id).join(",")})`);
+
+  // Give a person a minute to answer right away; otherwise don't block the session.
+  for (let n = 0; n < 2; n++) {
+    let now;
+    try { now = await api(cfg, "GET", `/api/approvals/${a.approval_id}?wait=25`, null, 40_000); } catch { break; }
+    if (now.status === "approved") {
+      state[fp] = { ...state[fp], approved: { approver: now.decided_by, evidence: `Orangebox approval ${a.approval_id}` } };
+      writeJson(approvalsFile(cfg), state);
+      return out({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: `Approved by ${now.decided_by} in Orangebox.` } });
+    }
+    if (now.status !== "pending") {
+      delete state[fp];
+      writeJson(approvalsFile(cfg), state);
+      await sendEvent(cfg, baseEvent(cfg, hook, {
+        input: { from: operator(), channel: "Claude Code", subject: d.line, project, tool, ...d.what },
+        decision: { category: "Claude Code", action: rules[0].action, priority: "high" },
+        reasoning: `Not run: ${now.decided_by || "nobody"} ${now.status} it in Orangebox${now.reason ? ` (${now.reason})` : ""}.`,
+        rule_checked: rules.map((r) => ({ rule_id: r.id, rule: r.rule, passed: true, detail: `${now.status} by ${now.decided_by || "nobody"}; not run.` })),
+        authorization: { type: "none" }, outcome: "blocked",
+      }));
+      return deny(`Orangebox: ${now.decided_by || "nobody"} ${now.status} this${now.reason ? `: ${now.reason}` : ""}. Do not run it; tell the user.`);
+    }
+  }
+  return deny(`Orangebox: this needs a person's approval (${rules.map((r) => r.id).join(", ")}). Request sent: ${a.url} . Tell the user to approve it there (it stays open ${cfg.minutes} min), then ask you to try again.`);
+}
+
+async function onPost(cfg, hook) {
+  if (!cfg.key) return;
+  const tool = hook.tool_name || "";
+  if (!shouldRecord(tool, cfg)) return;
+  const input = hook.tool_input || {};
+  const d = describe(tool, input, hook.cwd);
+  const rules = matchRules(tool, input, hook.cwd);
+  const fp = fingerprint(hook);
+  const state = readJson(approvalsFile(cfg), {});
+  const approved = state[fp]?.approved;
+  if (state[fp]) { delete state[fp]; writeJson(approvalsFile(cfg), state); }
+  const failed = typeof hook.tool_response === "string" || hook.tool_response?.is_error === true || hook.tool_response?.interrupted === true;
+  await flushQueue(cfg).catch(() => 0);
+  const session = readJson(join(cfg.dataDir, "sessions", `${hook.session_id}.json`), {});
+  const { tokens_note, ...usage } = usageFields(readUsage(cfg, hook), session.model);
+  const event = baseEvent(cfg, hook, {
+    input: { from: operator(), channel: "Claude Code", subject: d.line, project: projectOf(hook), tool, ...d.what, ...(failed ? { result: "failed" } : {}) },
+    decision: { category: "Claude Code", action: rules[0]?.action || d.action, priority: rules.length ? "high" : "normal" },
+    reasoning: clip(mask(input.description || `Claude Code: ${d.line}`), 2000),
+    rule_checked: rules.map((r) => ({
+      rule_id: r.id, rule: r.rule, passed: Boolean(approved),
+      detail: approved ? `Approved by ${approved.approver} in Orangebox.` : "Ran without an approval recorded by Orangebox.",
+    })),
+    authorization: approved
+      ? { type: "human", approver: approved.approver, evidence: approved.evidence }
+      : { type: "automatic", evidence: `Claude Code permission mode: ${hook.permission_mode || "unknown"}` },
+    outcome: "executed",
+    ...usage,
+  });
+  if (tokens_note) event.context_used.push({ source: "AI usage since the previous action", summary: tokens_note });
+  await sendEvent(cfg, event);
+}
+
+// ----------------------------------------------------------------------------- main
+
+export async function main(mode, hook, cfg = config()) {
+  log(`${mode} tool=${hook.tool_name || "-"} key=${cfg.keyFrom} url=${cfg.url} agent=${cfg.agentId} plugin=${VERSION} root=${env.CLAUDE_PLUGIN_ROOT || "-"}`);
+  if (mode === "session") return onSession(cfg, hook);
+  if (mode === "pre") return onPre(cfg, hook);
+  if (mode === "post") return onPost(cfg, hook);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const hook = await readStdin();
+  try {
+    await main(process.argv[2], hook);
+  } catch (err) {
+    process.stderr.write(`orangebox: ${err?.message || err}\n`);
+    log(`  error: ${err?.stack || err}`);
+    // A bug here must never break ordinary work, but a risky action fails closed.
+    let risky = false;
+    try { risky = process.argv[2] === "pre" && config().key && matchRules(hook.tool_name || "", hook.tool_input || {}, hook.cwd).length > 0; } catch {}
+    if (risky) deny(`Orangebox hit an error (${err?.message || err}) while checking an action that needs a person's approval, so it was not run. Tell the user.`);
+  }
+  process.exit(0);
+}

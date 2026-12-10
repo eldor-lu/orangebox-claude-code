@@ -1,0 +1,28 @@
+{
+  "description": "Orangebox: record Claude Code's actions, ask a person before risky ones, honour the kill switch.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/orangebox.mjs", "session"], "timeout": 15 }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/orangebox.mjs", "pre"], "timeout": 90 }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/orangebox.mjs", "post"], "async": true }
+        ]
+      }
+    ]
+  }
+}

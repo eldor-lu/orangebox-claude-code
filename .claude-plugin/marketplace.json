@@ -1,0 +1,15 @@
+{
+  "name": "orangebox",
+  "description": "Orangebox by Eldor Digital Advisory: the black box for AI agents.",
+  "owner": {
+    "name": "Eldor Digital Advisory",
+    "email": "hello@eldor.lu"
+  },
+  "plugins": [
+    {
+      "name": "orangebox",
+      "source": "./plugins/orangebox",
+      "description": "Record what Claude Code does (never your prompts), ask a person before risky actions, honour the kill switch."
+    }
+  ]
+}

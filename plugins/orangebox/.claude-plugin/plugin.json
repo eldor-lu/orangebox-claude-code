@@ -1,0 +1,61 @@
+{
+  "name": "orangebox",
+  "displayName": "Orangebox",
+  "version": "0.1.4",
+  "description": "The black box for Claude Code: records what the agent does (never your prompts), asks a person in Orangebox before risky actions, and honours the kill switch.",
+  "author": {
+    "name": "Eldor Digital Advisory",
+    "email": "hello@eldor.lu",
+    "url": "https://eldor.lu"
+  },
+  "homepage": "https://eldor.lu/orangebox/",
+  "license": "MIT",
+  "keywords": [
+    "audit",
+    "compliance",
+    "approvals",
+    "governance",
+    "kill-switch"
+  ],
+  "userConfig": {
+    "api_key": {
+      "type": "string",
+      "title": "Orangebox agent key",
+      "description": "Starts with fr_live_. Created by an admin in Orangebox under Team & keys. No key yet? Request a pilot at eldor.lu/orangebox.",
+      "sensitive": true
+    },
+    "url": {
+      "type": "string",
+      "title": "Orangebox address",
+      "description": "Only change this if your Orangebox runs in your own cloud.",
+      "default": "https://orangebox.eldor.lu"
+    },
+    "agent_id": {
+      "type": "string",
+      "title": "Agent name",
+      "description": "How this agent appears in Orangebox. Every project is recorded under this one name, with the project shown on each record.",
+      "default": "claude-code"
+    },
+    "approval_minutes": {
+      "type": "number",
+      "title": "Minutes to answer an approval",
+      "description": "How long a request for a risky action stays open in Orangebox.",
+      "default": 30,
+      "min": 1,
+      "max": 1440
+    },
+    "open_approvals": {
+      "type": "boolean",
+      "title": "Open approval requests in the browser",
+      "description": "When Claude Code asks for approval, open the request in your browser right away. Useful when you approve your own requests.",
+      "default": false
+    },
+    "record_reads": {
+      "type": "boolean",
+      "title": "Also record reads and searches",
+      "description": "Off: only actions that change something (commands, edits, new files, connected tools) are recorded.",
+      "default": false
+    }
+  },
+  "repository": "https://github.com/eldor-lu/orangebox-claude-code"
+}
