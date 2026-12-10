@@ -20,7 +20,7 @@ Every action recorded · risky actions approved by a person · a kill switch whe
 
 <br><br>
 
-[**Website**](https://eldor.lu/orangebox/) · [**Request a pilot**](https://eldor.lu/orangebox/) · [**Settings & rules**](plugins/orangebox/README.md) · [**Contact**](mailto:hello@eldor.lu)
+[**Website**](https://eldor.lu/orangebox/#claude-code) · [**Request a pilot**](https://eldor.lu/orangebox/) · [**Settings & rules**](plugins/orangebox/README.md) · [**Contact**](mailto:hello@eldor.lu)
 
 <br>
 
