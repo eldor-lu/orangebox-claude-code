@@ -1,21 +1,48 @@
+<div align="center">
+
+<img src="plugins/orangebox/.claude-plugin/icon.png" width="96" alt="Orangebox">
+
 # Orangebox for Claude Code
 
-<img src="plugins/orangebox/.claude-plugin/icon.png" width="64" align="right" alt="">
+**The black box for your AI coding agent.**<br>
+Every action recorded · risky actions approved by a person · a kill switch when you need it
 
-**The black box for Claude Code.** Every action the agent takes is recorded in
-[Orangebox](https://eldor.lu/orangebox/): commands it runs, files it edits or creates, actions in connected tools.
-Risky actions wait for a person's approval, and an admin can stop the agent with a kill switch.
+<br>
 
-- **Records actions, never prompts.** No prompts, no file contents, no command output. Tokens and passwords are
-  masked in commands before anything leaves your machine.
-- **Asks a person before risky actions:** pushing to main or force-pushing, `rm -rf`, dropping database tables,
-  destroying cloud resources, touching `.env` and key files, publishing packages.
-- **Never blocks your session.** It waits up to a minute for a quick yes; otherwise Claude tells you the request is
-  waiting, with the link.
-- **Kill switch.** A paused agent's actions are refused until an admin resumes it.
-- **Tokens and cost** of the AI calls behind each action, at API list prices.
+<img src="https://img.shields.io/badge/Claude_Code-plugin-D97757?style=for-the-badge&logo=claude&logoColor=white" alt="Claude Code plugin">
+<img src="https://img.shields.io/badge/version-0.1.4-a94a22?style=for-the-badge" alt="Version 0.1.4">
+<img src="https://img.shields.io/badge/Node.js-18%2B-5FA04E?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Node.js 18+">
+<img src="https://img.shields.io/badge/licence-MIT-2e2520?style=for-the-badge" alt="MIT licence">
+<br>
+<img src="https://img.shields.io/badge/prompts-never_recorded-526a2d?style=for-the-badge" alt="Prompts never recorded">
+<img src="https://img.shields.io/badge/hosted_in-the_EU-003399?style=for-the-badge" alt="Hosted in the EU">
+<img src="https://img.shields.io/badge/made_in-Luxembourg-00A1DE?style=for-the-badge" alt="Made in Luxembourg">
 
-## Install
+<br><br>
+
+[**Website**](https://eldor.lu/orangebox/) · [**Request a pilot**](https://eldor.lu/orangebox/) · [**Settings & rules**](plugins/orangebox/README.md) · [**Contact**](mailto:hello@eldor.lu)
+
+<br>
+
+<img src="assets/approval.png" width="860" alt="A push to main waiting for a person's approval in Orangebox">
+
+<sub>Claude Code wants to push to <code>main</code>. The CISO sees exactly what will run, why, and what happens if she says no.</sub>
+
+</div>
+
+<br>
+
+## ✨ What it does
+
+| | |
+|:---:|---|
+| 📼 | **Records every action:** the commands Claude Code runs, the files it edits or creates, actions in connected tools. Each with the project, who ran it and Claude's own one-line reason. |
+| ✋ | **Asks a person first** before risky actions: pushing to `main`, `rm -rf`, dropping tables, destroying cloud resources, touching `.env` and keys, publishing packages. |
+| 🛑 | **Kill switch:** an admin pauses the agent in Orangebox and every action is refused until it is resumed. |
+| 💶 | **Tokens and cost** of the AI calls behind each action, at API list prices. |
+| 📄 | **Audit-ready:** append-only records and a PDF report in one click, in Orangebox. |
+
+## ⚡ Install
 
 ```bash
 claude plugin marketplace add eldor-lu/orangebox-claude-code
@@ -28,17 +55,62 @@ Then, inside Claude Code, enter your Orangebox agent key (kept in your system's 
 /plugin configure orangebox@orangebox
 ```
 
-Requires Node.js 18 or newer.
+> [!NOTE]
+> You need an **Orangebox agent key**. An admin of your organisation creates it under **Team & keys → Agent keys**.
+> No organisation yet? [Request a pilot](https://eldor.lu/orangebox/). Without a key the plugin records nothing.
 
-## You need an Orangebox agent key
+## 🧭 How an approval works
 
-Orangebox is a service by Eldor Digital Advisory, Luxembourg, hosted in the EU. An admin of your organisation creates
-keys under **Team & keys → Agent keys**. No organisation yet? [Request a pilot](https://eldor.lu/orangebox/).
-Without a key the plugin records nothing.
+```mermaid
+flowchart LR
+    A["Claude Code wants to run<br><code>git push origin main</code>"] --> B{"Risky?"}
+    B -- "no" --> C["Runs, and is recorded"]
+    B -- "yes" --> D["Request in Orangebox<br>+ email + desktop notification"]
+    D --> E{"A person answers"}
+    E -- "approve" --> F["Runs, recorded with<br>the approver's name"]
+    E -- "deny" --> G["Not run. Claude is told why"]
+    E -- "no answer yet" --> H["Claude says it's waiting,<br>with the link. Retry later"]
+```
 
-Details, rules and settings: [plugins/orangebox/README.md](plugins/orangebox/README.md).
+## 🛡️ What needs a person's approval
 
-## Licence
+| Rule | What | Example |
+|:---:|---|---|
+| **G1** | Push to main/master, or force-push | `git push origin main` · `git push -f` |
+| **G2** | Recursive delete | `rm -rf build/` |
+| **G3** | Drop or truncate database tables | `DROP TABLE customers` |
+| **G4** | Destroy cloud or cluster resources | `terraform destroy` · `kubectl delete` |
+| **G5** | Read or change secret files | `.env` · `*.pem` · `id_rsa` (not `.env.example`) |
+| **G6** | Publish packages, images or releases | `npm publish` · `docker push` |
 
-This plugin is MIT-licensed. The Orangebox service itself is not open source.
-Questions: [hello@eldor.lu](mailto:hello@eldor.lu).
+## 🔒 What is and isn't recorded
+
+| ✅ Recorded | ❌ Never recorded |
+|---|---|
+| The action: command, file path, connected tool | Your prompts |
+| The project and who ran Claude Code | File contents |
+| Claude's one-line reason for the action | Command output |
+| Who approved or denied, and why | Tokens and passwords (masked in commands) |
+| Model, tokens and cost | |
+
+If Orangebox can't be reached, ordinary work continues and records wait on your machine; risky actions are refused, because they can't be approved.
+
+## 📦 Inside this repository
+
+```
+.claude-plugin/marketplace.json     the plugin marketplace (eldor-lu/orangebox-claude-code)
+plugins/orangebox/
+├── .claude-plugin/plugin.json      name, version, settings
+├── hooks/hooks.json                SessionStart · PreToolUse · PostToolUse
+├── scripts/orangebox.mjs           the recorder: no dependencies, Node 18+
+└── README.md                       settings, rules and troubleshooting
+```
+
+<br>
+
+<div align="center">
+
+**Orangebox** by [Eldor Digital Advisory](https://eldor.lu) · Luxembourg 🇱🇺<br>
+<sub>This plugin is MIT-licensed. The Orangebox service is not open source. Questions: <a href="mailto:hello@eldor.lu">hello@eldor.lu</a></sub>
+
+</div>
