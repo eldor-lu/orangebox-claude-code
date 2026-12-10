@@ -37,7 +37,7 @@ claude --plugin-dir ~/orangebox-plugin
 Then, inside Claude Code, enter your key (stored in your system's secure credential store):
 
 ```
-/plugin configure orangebox
+/plugin configure orangebox@orangebox
 ```
 
 Or set `ORANGEBOX_API_KEY` in the environment Claude Code runs in (handy for CI).
@@ -59,7 +59,7 @@ If a person approves in that time, the action runs. Otherwise Claude is told the
 once it's approved, ask Claude to try again. Denied: it's not run, and Claude is told why. Requests stay open for
 30 minutes by default.
 
-## Settings (`/plugin configure orangebox`)
+## Settings (`/plugin configure orangebox@orangebox`)
 
 | Setting | Default | |
 |---|---|---|

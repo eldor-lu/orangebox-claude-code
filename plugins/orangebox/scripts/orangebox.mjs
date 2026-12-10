@@ -363,7 +363,7 @@ export function usageFields(u, fallbackModel) {
 
 async function onSession(cfg, hook) {
   if (!cfg.key) {
-    out({ systemMessage: `Orangebox is installed but has no agent key yet, so nothing is recorded. Request a pilot at ${CONTACT} and enter the key with /plugin configure orangebox.` });
+    out({ systemMessage: `Orangebox is installed but has no agent key yet, so nothing is recorded. Request a pilot at ${CONTACT} and enter the key with /plugin configure orangebox@orangebox.` });
     return;
   }
   if (hook.session_id && hook.model) {

@@ -25,7 +25,7 @@ claude plugin install orangebox@orangebox
 Then, inside Claude Code, enter your Orangebox agent key (kept in your system's secure credential store):
 
 ```
-/plugin configure orangebox
+/plugin configure orangebox@orangebox
 ```
 
 Requires Node.js 18 or newer.
