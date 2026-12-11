@@ -15,12 +15,12 @@
 
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname, platform, release, userInfo, version as osVersion } from "node:os";
 import { basename, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const VERSION = "0.3.0";
+export const VERSION = "0.3.1";
 const CONTACT = "https://eldor.lu/orangebox/";
 
 // ----------------------------------------------------------------------------- configuration
@@ -123,8 +123,13 @@ function gitBranch(cwd) {
 export function mask(text) {
   return String(text ?? "")
     .replace(/\b(fr_live_|ob_view_|sk-[a-z]*-?|ghp_|gho_|github_pat_|xox[abpr]-|glpat-|AKIA)[A-Za-z0-9_\-]{6,}/g, "$1•••")
-    .replace(/(bearer\s+)[A-Za-z0-9._\-]{8,}/gi, "$1•••")
-    .replace(/((?:password|passwd|pwd|secret|token|api[_-]?key)\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi, "$1•••")
+    .replace(/((?:bearer|basic|token)\s+)[A-Za-z0-9._\-+\/=]{8,}/gi, "$1•••")
+    // NAME=value or name: value where the name contains a secret word (AWS_SECRET_ACCESS_KEY=, DB_PASSWORD=, "token": ...)
+    .replace(/([A-Za-z0-9_\-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)[A-Za-z0-9_\-]*["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,}'"]+)/gi, "$1•••")
+    // --password value, --token value, ...
+    .replace(/(--[A-Za-z0-9\-]*(?:password|passwd|secret|token|api-?key|access-?key)\s+)("[^"]*"|'[^']*'|[^\s-]\S*)/gi, "$1•••")
+    // mysql -pSECRET
+    .replace(/(\b(?:mysql|mariadb|mysqldump|mysqladmin)\b[^|;&\n]*?\s-p)([^\s-]\S*)/g, "$1•••")
     .replace(/(:\/\/[^:\/\s]+:)[^@\s]+@/g, "$1•••@");
 }
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -137,6 +142,7 @@ export function notify(title, message, url, open) {
     try { spawn(cmd, args, { stdio: "ignore", detached: true }).on("error", () => {}).unref(); } catch {}
   };
   const q = (s) => String(s).replace(/["\\]/g, "").slice(0, 200);
+  if (url && !/^https?:\/\/[^\s"'<>|^&%`]+$/.test(url)) url = null;  // only plain addresses reach a shell or browser
   if (process.platform === "darwin") {
     run("osascript", ["-e", `display notification "${q(message)}" with title "${q(title)}" sound name "Ping"`]);
     if (open && url) run("open", [url]);
@@ -144,27 +150,78 @@ export function notify(title, message, url, open) {
     run("notify-send", [title, message]);
     if (open && url) run("xdg-open", [url]);
   } else if (process.platform === "win32" && open && url) {
-    run("cmd", ["/c", "start", "", url]);
+    run("rundll32", ["url.dll,FileProtocolHandler", url]);  // not cmd: it would read & | ^ in the address
   }
 }
 
 // ----------------------------------------------------------------------------- rules: what needs a person
 
-const SECRET_FILE = /(^|[\/\\])(\.env(\.(?!example\b|sample\b|template\b)[^\/\\]*)?|[^\/\\]*\.(pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa|dsa)[^\/\\]*|[^\/\\]*(secret|credential)s?[^\/\\]*\.(json|ya?ml|txt|env|ini|toml))$/i;
+const SECRET_FILE = /(^|[\/\\])(\.env(\.(?!example\b|sample\b|template\b)[^\/\\]*)?|[^\/\\]*\.(pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa|dsa)[^\/\\]*|[^\/\\]*(secret|credential)s?[^\/\\]*\.(json|ya?ml|txt|env|ini|toml)|credentials|\.netrc|\.pgpass)$/i;
+// A glob given to the Grep tool that reaches secret files (e.g. ".env*", "*.pem").
+const SECRET_GLOB = /(^|[\/*{,])\.env(?!\.(example|sample|template)\b)|\.(pem|key|p12|pfx)\b|id_(rsa|ed25519|ecdsa|dsa)|credential|secret|\.netrc|\.pgpass/i;
+
+/** The simple commands of a shell line (split at ; && || | and new lines), as word lists without quotes. */
+function commands(line) {
+  return String(line || "").split(/[;&|\n]+/).map((seg) =>
+    seg.trim().split(/\s+/).filter(Boolean).map((w) => w.replace(/^['"`(]+|['"`);]+$/g, "")));
+}
+const PROTECTED = /^(refs\/heads\/)?(main|master)$/;
+const PUSH_ARG = new Set(["-o", "--push-option", "--repo", "--receive-pack", "--exec"]);  // options that take a value
+
+/** G1: does this `git push` reach main/master (by name, or as the current branch), or force anything? */
+export function protectedPush(line, branch) {
+  return commands(line).some((w) => {
+    let g = w.findIndex((x) => /(^|\/)git$/.test(x));
+    if (g < 0) return false;
+    for (g++; g < w.length && w[g].startsWith("-"); g++) if (["-C", "-c"].includes(w[g])) g++;  // git -C dir push
+    if (w[g] !== "push") return false;
+    const args = w.slice(g + 1);
+    const positional = [];
+    for (let n = 0; n < args.length; n++) {
+      const a = args[n];
+      if (/^--(force|force-with-lease|force-if-includes|mirror|all)(=|$)/.test(a) || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(a)) return true;
+      if (PUSH_ARG.has(a)) { n++; continue; }
+      if (!a.startsWith("-")) positional.push(a);
+    }
+    const refspecs = positional.slice(1);  // the first one is the remote
+    if (refspecs.some((r) => r.startsWith("+"))) return true;  // +refspec is a force push
+    if (refspecs.some((r) => PROTECTED.test(r.split(":").pop()) || PROTECTED.test(r))) return true;
+    const current = ["main", "master"].includes(branch());
+    return current && (!refspecs.length || refspecs.some((r) => /^(HEAD|@)(:|$)/.test(r) && !r.includes(":")));
+  });
+}
+
+/** G2: rm with both recursive and force, in any order or spelling (-rf, -Rf, -fR, -r -f, --recursive --force). */
+export function recursiveDelete(line) {
+  return commands(line).some((w) => {
+    const at = w.findIndex((x) => /(^|\/)rm$/.test(x));
+    if (at < 0) return false;
+    const flags = w.slice(at + 1).filter((x) => x.startsWith("-"));
+    const short = flags.filter((x) => /^-[a-zA-Z]+$/.test(x)).join("");
+    const recursive = /[rR]/.test(short) || flags.includes("--recursive");
+    const force = /f/.test(short) || flags.includes("--force");
+    return recursive && force;
+  });
+}
+
+/** G5 in a shell line: any word that names a secret file, unless the command only prints or lists names. */
+export function touchesSecret(line) {
+  return commands(line).some((w) => {
+    if (["echo", "printf", "ls"].includes(w[0]) && !/\$\(|`/.test(w.join(" "))) return false;
+    return w.slice(1).some((x) => SECRET_FILE.test(x.replace(/^[<>@]+|^-[-\w]*=/g, "")));
+  });
+}
 
 export const RULES = [
   {
     id: "G1", action: "git_push_protected",
     rule: "Pushing to main/master, or force-pushing, needs a person's approval",
-    test: (t, i, ctx) => t === "Bash" && /\bgit\s+push\b/.test(i.command || "") && (
-      /(\s|^)(--force|-f|--force-with-lease)(\s|=|$)/.test(i.command) ||
-      /\b(main|master)\b/.test(i.command) ||
-      (/\bgit\s+push\s*(origin\s*)?$/.test(i.command.trim()) && ["main", "master"].includes(ctx.branch()))),
+    test: (t, i, ctx) => t === "Bash" && protectedPush(i.command, ctx.branch),
   },
   {
     id: "G2", action: "delete_recursively",
     rule: "Deleting files recursively (rm -rf) needs a person's approval",
-    test: (t, i) => t === "Bash" && /\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|-r\s+-f|-f\s+-r|--recursive\s+--force|--force\s+--recursive)\b/.test(i.command || ""),
+    test: (t, i) => t === "Bash" && recursiveDelete(i.command),
   },
   {
     id: "G3", action: "destroy_data",
@@ -180,7 +237,8 @@ export const RULES = [
     id: "G5", action: "touch_secrets",
     rule: "Reading or changing secret files (.env, keys, credentials) needs a person's approval",
     test: (t, i) => (["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"].includes(t) && SECRET_FILE.test(i.file_path || i.notebook_path || "")) ||
-      (t === "Bash" && /\b(cat|less|more|head|tail|cp|scp|base64|curl\s+.*-d\s*@)\b[^|;&]*(\.env\b(?!\.example)|\.pem\b|id_rsa|id_ed25519|credentials)/.test(i.command || "")),
+      (t === "Grep" && (SECRET_FILE.test(i.path || "") || SECRET_GLOB.test(i.glob || ""))) ||
+      (t === "Bash" && touchesSecret(i.command)),
   },
   {
     id: "G6", action: "publish_release",
@@ -191,13 +249,25 @@ export const RULES = [
 
 const FILE_TOOLS = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"];
 
+/** A rule's regular expression for JavaScript. Python-only forms (atomic groups, possessive quantifiers) are
+ * read as their ordinary versions, which match at least as much. Null if it still can't be read. */
+export function compileRule(pattern) {
+  for (const p of [pattern, String(pattern).replace(/\(\?>/g, "(?:").replace(/([*+?}])\+/g, "$1")]) {
+    try { return new RegExp(p, "i"); } catch { /* try the next form */ }
+  }
+  return null;
+}
+
 /** The organisation's own rules (Orangebox → Rules), as the plugin checks them: case-insensitive. */
 export function customRules(policy) {
   return (policy?.custom || []).flatMap((c) => {
     let hit;
     if (c.match === "regex") {
-      let re;
-      try { re = new RegExp(c.pattern, "i"); } catch { return []; }
+      let re = compileRule(c.pattern);
+      if (!re) {  // a pattern this Node can't read must not switch the rule off: it covers everything it targets
+        log(`  rule ${c.id}: pattern not understood here, so it applies to every ${c.target === "any" ? "action" : c.target}`);
+        re = /(?:)/;
+      }
       hit = (text) => re.test(text);
     } else {
       const needle = String(c.pattern || "").toLowerCase();
@@ -471,9 +541,35 @@ async function onSession(cfg, hook) {
 
 const APPROVAL_USE_MS = 60 * 60 * 1000;  // an approved action must run within an hour of the decision
 function approvalsFile(cfg) { return join(cfg.dataDir, "approvals.json"); }
-function fingerprint(hook) {
-  return createHash("sha256").update(`${projectOf(hook)}\n${hook.tool_name}\n${JSON.stringify(hook.tool_input || {})}`).digest("hex").slice(0, 24);
+/** The same action, whatever Claude's one-line description or timeout says this time. */
+export function fingerprint(hook) {
+  const { description, timeout, run_in_background, ...what } = hook.tool_input || {};
+  const sorted = Object.fromEntries(Object.entries(what).sort(([a], [b]) => (a < b ? -1 : 1)));
+  return createHash("sha256").update(`${projectOf(hook)}\n${hook.tool_name}\n${JSON.stringify(sorted)}`).digest("hex").slice(0, 24);
 }
+
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+/** Run fn while holding a lock next to file (hooks run in parallel). A lock older than 10 s is left over: broken. */
+function withLock(file, fn) {
+  const lock = `${file}.lock`;
+  mkdirSync(join(file, ".."), { recursive: true });
+  let locked = false;
+  for (let n = 0; n < 60 && !locked; n++) {
+    try { mkdirSync(lock); locked = true; } catch {
+      try { if (Date.now() - statSync(lock).mtimeMs > 10_000) rmdirSync(lock); } catch {}
+      if (!locked) sleepSync(50);
+    }
+  }
+  try { return fn(); } finally { if (locked) try { rmdirSync(lock); } catch {} }
+}
+/** Change the approvals this machine remembers, read and written under the lock. */
+function updateApprovals(cfg, change) {
+  const file = approvalsFile(cfg);
+  return withLock(file, () => { const s = readJson(file, {}); change(s); writeJson(file, s); return s; });
+}
+
+const HOOK_BUDGET_MS = 920_000;  // hooks.json gives PreToolUse 960 s; a hook cut off there would let the action run
+const STARTED = Date.now() - performance.now();
 function deny(reason) {
   out({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
 }
@@ -508,27 +604,31 @@ async function onPre(cfg, hook) {
     return;
   }
   const fp = fingerprint(hook);
-  const state = readJson(approvalsFile(cfg), {});
   const d = describe(tool, input, hook.cwd);
   const ruleChecks = rules.map((r) => ({ rule_id: r.id, rule: r.rule, passed: true, detail: "Waiting for a person's approval before running." }));
-  let entry = state[fp];
+  const entry = readJson(approvalsFile(cfg), {})[fp];
+  const forget = () => updateApprovals(cfg, (s) => { delete s[fp]; });
+  // One approval, one run: the entry is marked used as the action is let through.
+  const allow = (approver, id, reason) => {
+    updateApprovals(cfg, (s) => { s[fp] = { ...(s[fp] || { id }), approved: { approver, evidence: `Orangebox approval ${id}` }, used: Date.now() }; });
+    out({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: reason } });
+  };
 
-  if (entry) {
+  if (entry?.used) {
+    forget();  // already run once on that approval (perhaps it failed): a new run needs a new approval
+  } else if (entry) {
     let a;
-    try { a = await api(cfg, "GET", `/api/approvals/${entry.id}?wait=0`); } catch { a = null; }
+    try { a = await api(cfg, "GET", `/api/approvals/${encodeURIComponent(entry.id)}?wait=0`); } catch { a = null; }
     if (a?.status === "pending") {
       return deny(`Orangebox: still waiting for a person to approve this (${entry.url}). Tell the user it is waiting; retry only when they say it was approved.`);
     }
     // An approval covers this action now, not forever: one not used within the hour is asked again.
     const stale = a?.status === "approved" && Date.now() - (Date.parse(a.decided_at || "") || Date.now()) > APPROVAL_USE_MS;
     if (a?.status === "approved" && !stale) {
-      state[fp] = { ...entry, approved: { approver: a.decided_by, evidence: `Orangebox approval ${entry.id}` } };
-      writeJson(approvalsFile(cfg), state);
-      return out({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: `Approved by ${a.decided_by} in Orangebox (${entry.id}).` } });
+      return allow(a.decided_by, entry.id, `Approved by ${a.decided_by} in Orangebox (${entry.id}).`);
     }
     if (a?.status === "denied") {
-      delete state[fp];
-      writeJson(approvalsFile(cfg), state);
+      forget();
       await sendEvent(cfg, baseEvent(cfg, hook, {
         input: { from: operator(), channel: "Claude Code", subject: d.line, project: projectOf(hook), tool, ...d.what },
         decision: { category: "Claude Code", action: rules[0].action, priority: "high" },
@@ -538,10 +638,11 @@ async function onPre(cfg, hook) {
       }));
       return deny(`Orangebox: ${a.decided_by} denied this${said(a.reason)}. Do not run it or work around it; tell the user.`);
     }
-    delete state[fp];  // expired, withdrawn or approved too long ago: ask again
+    // expired, withdrawn or approved too long ago: ask again (the new request replaces this entry)
   }
 
   const project = projectOf(hook);
+  const branch = gitBranch(hook.cwd);
   let a;
   try {
     a = await api(cfg, "POST", "/api/approvals", {
@@ -550,7 +651,7 @@ async function onPre(cfg, hook) {
       action: rules[0].action,
       summary: clip(`Claude Code in ${project}: ${d.line}`, 290),
       ticket_id: hook.session_id ? `session ${String(hook.session_id).slice(0, 8)}` : undefined,
-      input: { from: operator(), channel: "Claude Code", subject: d.line, project, tool, ...d.what, ...(gitBranch(hook.cwd) ? { branch: gitBranch(hook.cwd) } : {}) },
+      input: { from: operator(), channel: "Claude Code", subject: d.line, project, tool, ...d.what, ...(branch ? { branch } : {}) },
       reasoning: clip(mask(input.description || `Claude Code wants to use ${tool}.`), 2000),
       rule_checked: ruleChecks,
       if_approved: clip(tool === "Bash" ? `Claude Code runs exactly: ${mask(input.command)}` : `Claude Code goes ahead: ${d.line}`, 300),
@@ -561,9 +662,8 @@ async function onPre(cfg, hook) {
   } catch (err) {
     return deny(`Orangebox could not create the approval request (${err.message}). This action needs a person's approval; tell the user.`);
   }
-  a.url = `${cfg.url}/approvals/${a.approval_id}`;  // the address the user knows, not the host's internal one
-  state[fp] = { id: a.approval_id, url: a.url, at: Date.now() };
-  writeJson(approvalsFile(cfg), state);
+  a.url = `${cfg.url}/approvals/${encodeURIComponent(a.approval_id)}`;  // the address the user knows, not the host's internal one
+  updateApprovals(cfg, (s) => { s[fp] = { id: a.approval_id, url: a.url, at: Date.now() }; });
   if (a.status === "denied") {  // paused agents are refused at once
     return deny(`Orangebox refused this straight away because the agent is paused${said(a.reason)}. Tell the user.`);
   }
@@ -583,19 +683,21 @@ async function onPre(cfg, hook) {
     return deny(`Orangebox refused this and queued it for a person's review (${rules.map((r) => `${r.id}: ${r.rule}`).join("; ")}). Request: ${a.url} . Do not try another way to do the same thing. Tell the user; once a person approves it there (it stays open ${cfg.minutes} min), they can ask you to try again.`);
   }
 
-  // Ask and wait: give a person up to the agent's wait time (a minute on an older Orangebox) to answer.
-  const rounds = status.mode === "ask" ? Math.max(1, Math.ceil(Math.min(15, status.wait_minutes || 10) * 60 / 25)) : 2;
-  for (let n = 0; n < rounds; n++) {
+  // Ask and wait: give a person up to the agent's wait time (a minute on an older Orangebox) to answer,
+  // and always stop before Claude Code's own limit on the hook.
+  const waitMs = status.mode === "ask" ? Math.min(15, status.wait_minutes || 10) * 60_000 : 60_000;
+  const until = Math.min(Date.now() + waitMs, STARTED + HOOK_BUDGET_MS);
+  for (;;) {
+    const left = until - Date.now();
+    if (left < 3000) break;
+    const wait = Math.min(25, Math.floor((left - 2000) / 1000));
     let now;
-    try { now = await api(cfg, "GET", `/api/approvals/${a.approval_id}?wait=25`, null, 40_000); } catch { break; }
+    try { now = await api(cfg, "GET", `/api/approvals/${encodeURIComponent(a.approval_id)}?wait=${wait}`, null, left); } catch { break; }
     if (now.status === "approved") {
-      state[fp] = { ...state[fp], approved: { approver: now.decided_by, evidence: `Orangebox approval ${a.approval_id}` } };
-      writeJson(approvalsFile(cfg), state);
-      return out({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: `Approved by ${now.decided_by} in Orangebox.` } });
+      return allow(now.decided_by, a.approval_id, `Approved by ${now.decided_by} in Orangebox.`);
     }
     if (now.status !== "pending") {
-      delete state[fp];
-      writeJson(approvalsFile(cfg), state);
+      forget();
       await sendEvent(cfg, baseEvent(cfg, hook, {
         input: { from: operator(), channel: "Claude Code", subject: d.line, project, tool, ...d.what },
         decision: { category: "Claude Code", action: rules[0].action, priority: "high" },
@@ -619,9 +721,10 @@ async function onPost(cfg, hook) {
   if (!shouldRecord(tool, cfg) && !rules.length) return;  // a read a rule covers (e.g. .env) is always recorded
   const d = describe(tool, input, hook.cwd);
   const fp = fingerprint(hook);
-  const state = readJson(approvalsFile(cfg), {});
-  const approved = state[fp]?.approved;
-  if (state[fp]) { delete state[fp]; writeJson(approvalsFile(cfg), state); }
+  let approved;
+  if (readJson(approvalsFile(cfg), {})[fp]) {
+    updateApprovals(cfg, (s) => { approved = s[fp]?.approved; if (s[fp]?.used) delete s[fp]; });
+  }
   const failed = typeof hook.tool_response === "string" || hook.tool_response?.is_error === true || hook.tool_response?.interrupted === true;
   await flushQueue(cfg).catch(() => 0);
   const session = readJson(join(cfg.dataDir, "sessions", `${hook.session_id}.json`), {});

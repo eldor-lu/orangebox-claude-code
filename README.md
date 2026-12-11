@@ -10,7 +10,7 @@ Every action recorded · risky actions approved by a person · a kill switch whe
 <br>
 
 <img src="https://img.shields.io/badge/Claude_Code-plugin-D97757?style=for-the-badge&logo=claude&logoColor=white" alt="Claude Code plugin">
-<img src="https://img.shields.io/badge/version-0.3.0-a94a22?style=for-the-badge" alt="Version 0.3.0">
+<img src="https://img.shields.io/badge/version-0.3.1-a94a22?style=for-the-badge" alt="Version 0.3.1">
 <img src="https://img.shields.io/badge/Node.js-18%2B-5FA04E?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Node.js 18+">
 <img src="https://img.shields.io/badge/licence-MIT-2e2520?style=for-the-badge" alt="MIT licence">
 <br>
@@ -84,10 +84,10 @@ their own rules alongside.
 | Rule | What | Example |
 |:---:|---|---|
 | **G1** | Push to main/master, or force-push | `git push origin main` · `git push -f` |
-| **G2** | Recursive delete | `rm -rf build/` |
+| **G2** | Recursive delete | `rm -rf build/` · `rm -Rf` · `rm -r --force` |
 | **G3** | Drop or truncate database tables | `DROP TABLE customers` |
 | **G4** | Destroy cloud or cluster resources | `terraform destroy` · `kubectl delete` |
-| **G5** | Read or change secret files | `.env` · `*.pem` · `id_rsa` (not `.env.example`) |
+| **G5** | Read or change secret files | `.env` · `*.pem` · `id_rsa`, with any command or a search (not `.env.example`) |
 | **G6** | Publish packages, images or releases | `npm publish` · `docker push` |
 
 ## 🔒 What is and isn't recorded

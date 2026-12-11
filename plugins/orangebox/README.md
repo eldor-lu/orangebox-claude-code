@@ -48,10 +48,10 @@ start, set `ORANGEBOX_ENDPOINT_ID` (e.g. `dev-container`) so they show as one en
 | Rule | Example |
 |---|---|
 | G1 Push to main/master, or force-push | `git push origin main`, `git push -f`, `git push` while on main |
-| G2 Recursive delete | `rm -rf build/` |
+| G2 Recursive delete | `rm -rf build/`, `rm -Rf`, `rm -r --force` |
 | G3 Drop or truncate database tables | `DROP TABLE customers`, also through connected database tools |
 | G4 Destroy cloud or cluster resources | `terraform destroy`, `kubectl delete`, `aws … delete-…` |
-| G5 Read or change secret files | `.env`, `*.pem`, `id_rsa`, `credentials.json` (not `.env.example`) |
+| G5 Read or change secret files | `.env`, `*.pem`, `id_rsa`, `credentials.json`, `~/.aws/credentials`, with any command or a search (not `.env.example`) |
 | G6 Publish packages, images or releases | `npm publish`, `docker push`, `gh release create` |
 
 Your organisation can add its own rules and switch built-in ones off (admins only, with a reason) on the
@@ -66,7 +66,8 @@ What happens when a rule matches is the agent's **mode**, also set on the Rules 
 | **Allow and flag** | Goes ahead; the record is flagged so a person reviews it afterwards. |
 
 Denied: it's not run, and Claude is told why. Requests stay open for 30 minutes by default. An approval covers that
-one action, run within an hour of the answer; after that Claude asks again.
+one action, run once within an hour of the answer (Claude may word its retry differently; the command itself must be
+the same). Running it again, or later, asks again.
 
 ## Settings (`/plugin configure orangebox@orangebox`)
 
