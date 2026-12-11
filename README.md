@@ -10,7 +10,7 @@ Every action recorded · risky actions approved by a person · a kill switch whe
 <br>
 
 <img src="https://img.shields.io/badge/Claude_Code-plugin-D97757?style=for-the-badge&logo=claude&logoColor=white" alt="Claude Code plugin">
-<img src="https://img.shields.io/badge/version-0.2.1-a94a22?style=for-the-badge" alt="Version 0.2.1">
+<img src="https://img.shields.io/badge/version-0.2.2-a94a22?style=for-the-badge" alt="Version 0.2.2">
 <img src="https://img.shields.io/badge/Node.js-18%2B-5FA04E?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Node.js 18+">
 <img src="https://img.shields.io/badge/licence-MIT-2e2520?style=for-the-badge" alt="MIT licence">
 <br>

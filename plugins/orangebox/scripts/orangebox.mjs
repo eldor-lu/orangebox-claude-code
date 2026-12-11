@@ -20,7 +20,7 @@ import { homedir, hostname, platform, release, userInfo, version as osVersion } 
 import { basename, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const VERSION = "0.2.1";
+export const VERSION = "0.2.2";
 const CONTACT = "https://eldor.lu/orangebox/";
 
 // ----------------------------------------------------------------------------- configuration
@@ -35,6 +35,8 @@ export function config() {
     key: String(option("API_KEY") || env.ORANGEBOX_API_KEY || "").trim(),
     keyFrom: option("API_KEY") ? "plugin settings" : env.ORANGEBOX_API_KEY ? "ORANGEBOX_API_KEY" : "none",
     agentId: String(option("AGENT_ID") || env.ORANGEBOX_AGENT_ID || "claude-code").trim(),
+    // "claude-code" was the settings' default: treat it as not chosen, so the key's agent name applies.
+    agentChosen: ![undefined, "", "claude-code"].includes(String(option("AGENT_ID") || env.ORANGEBOX_AGENT_ID || "").trim() || undefined),
     minutes: Math.max(1, Math.min(1440, Number(option("APPROVAL_MINUTES") || env.ORANGEBOX_APPROVAL_MINUTES || 30))),
     recordReads: truthy(option("RECORD_READS") ?? env.ORANGEBOX_RECORD_READS),
     openApprovals: truthy(option("OPEN_APPROVALS") ?? env.ORANGEBOX_OPEN_APPROVALS),
@@ -586,7 +588,31 @@ async function onPost(cfg, hook) {
 
 // ----------------------------------------------------------------------------- main
 
+/** The agent name: the one in the plugin's settings, or else the agent name the key was created with in
+ * Orangebox (Team & keys), or "claude-code". Asked once per session and cached; works offline from the cache. */
+export async function resolveAgent(cfg, { fresh = false } = {}) {
+  if (cfg.agentChosen || !cfg.key) return cfg;
+  const file = join(cfg.dataDir, "whoami.json");
+  const tag = createHash("sha256").update(cfg.key).digest("hex").slice(0, 16);
+  let c = readJson(file, null);
+  if (c?.tag !== tag) c = null;
+  if (fresh || !c || Date.now() - c.at > 6 * 3600_000) {
+    try {
+      const me = await api(cfg, "GET", "/api/whoami", null, 4000);
+      c = { tag, at: Date.now(), agent: me.agent || null };
+    } catch (err) {
+      // Older server (404) or offline: keep what we knew, and ask again in 5 minutes, not on every action.
+      c = { tag, at: Date.now() - 6 * 3600_000 + 300_000, agent: c?.agent ?? null };
+      if (err?.status === 404) c.at = Date.now();
+    }
+    writeJson(file, c);
+  }
+  if (c?.agent) cfg.agentId = String(c.agent).trim();
+  return cfg;
+}
+
 export async function main(mode, hook, cfg = config()) {
+  await resolveAgent(cfg, { fresh: mode === "session" });
   log(`${mode} tool=${hook.tool_name || "-"} key=${cfg.keyFrom} url=${cfg.url} agent=${cfg.agentId} plugin=${VERSION} root=${env.CLAUDE_PLUGIN_ROOT || "-"}`);
   if (mode === "session") return onSession(cfg, hook);
   if (mode === "pre") return onPre(cfg, hook);

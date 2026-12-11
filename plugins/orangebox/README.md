@@ -67,7 +67,7 @@ asks again.
 |---|---|---|
 | Agent key | | required |
 | Orangebox address | `https://orangebox.eldor.lu` | change only for a self-hosted Orangebox |
-| Agent name | `claude-code` | every project is recorded under this name, with the project on each record |
+| Agent name | the key's agent name, or `claude-code` | every project is recorded under this name, with the project on each record. Give the agent a name when you create the key in Orangebox (Team & keys), or set one here |
 | Minutes to answer an approval | 30 | |
 | Open approval requests in the browser | off | handy when you approve your own requests |
 | Also record reads and searches | off | |
