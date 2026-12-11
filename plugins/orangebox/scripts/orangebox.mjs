@@ -20,7 +20,7 @@ import { homedir, hostname, platform, release, userInfo, version as osVersion } 
 import { basename, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const VERSION = "0.3.2";
+export const VERSION = "0.3.3";
 // Appended to every refusal: Claude must not coach the user around the review.
 const NO_BYPASS = " Do not offer a way around the review: don't suggest the user run it themselves (for example with ! or in their own terminal), and don't try another command for the same result.";
 const CONTACT = "https://eldor.lu/orangebox/";
@@ -72,7 +72,17 @@ async function readStdin() {
   for await (const chunk of process.stdin) text += chunk;
   try { return JSON.parse(text || "{}"); } catch { return {}; }
 }
-function out(obj) { process.stdout.write(JSON.stringify(obj)); }
+let PRE_NOTE = null;  // a note for Claude on this PreToolUse answer (the agent was resumed)
+let WROTE = false;
+function out(obj) {
+  if (PRE_NOTE && obj.hookSpecificOutput?.hookEventName === "PreToolUse") obj.hookSpecificOutput.additionalContext = PRE_NOTE;
+  WROTE = true;
+  process.stdout.write(JSON.stringify(obj));
+}
+/** Marks a session in which Claude was told the agent is paused, so it can be told when that ends. */
+function pausedMark(cfg, hook) {
+  return hook.session_id ? join(cfg.dataDir, "sessions", `${String(hook.session_id).replace(/[^\w.-]/g, "_")}.paused`) : null;
+}
 function operator() {
   try { return `${userInfo().username}@${hostname()}`; } catch { return "unknown"; }
 }
@@ -531,6 +541,8 @@ async function onSession(cfg, hook) {
   }
   const sent = await flushQueue(cfg).catch(() => 0);
   if (status.paused) {
+    const mark = pausedMark(cfg, hook);
+    if (mark) writeJson(mark, { at: Date.now() });
     out({
       systemMessage: `Orangebox: ${cfg.agentId} is paused (kill switch) by ${status.paused_by || "an admin"}. Claude Code can't take actions until it is resumed.`,
       hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: `This agent is paused in Orangebox by ${status.paused_by || "an admin"}${said(status.reason)}. Tell the user.${NO_BYPASS}` },
@@ -580,6 +592,11 @@ function deny(reason) {
 }
 
 async function onPre(cfg, hook) {
+  await decidePre(cfg, hook);
+  if (PRE_NOTE && !WROTE) out({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: PRE_NOTE } });
+}
+
+async function decidePre(cfg, hook) {
   if (!cfg.key) return;  // not set up: Claude Code works as usual
   const tool = hook.tool_name || "";
   const input = hook.tool_input || {};
@@ -587,8 +604,14 @@ async function onPre(cfg, hook) {
   // The policy from Orangebox (also the kill switch). Offline: every built-in rule applies.
   let status = null;
   try { status = await agentStatus(cfg); } catch { status = null; }
+  const mark = pausedMark(cfg, hook);
+  if (mark && status && !status.paused && existsSync(mark)) {
+    rmSync(mark, { force: true });
+    PRE_NOTE = `Orangebox: ${cfg.agentId} is no longer paused (the kill switch was lifted), so you can work normally again. Risky actions still follow Orangebox's rules.`;
+  }
   const rules = matchRules(tool, input, hook.cwd, status);
   if (status?.paused && (shouldRecord(tool, { recordReads: false }) || rules.length)) {
+    if (mark) writeJson(mark, { at: Date.now() });
     const d = describe(tool, input, hook.cwd);
     await sendEvent(cfg, baseEvent(cfg, hook, {
       input: { from: operator(), channel: "Claude Code", subject: d.line, project: projectOf(hook), tool, ...d.what },
@@ -632,7 +655,9 @@ async function onPre(cfg, hook) {
     if (a?.status === "approved" && !stale) {
       return allow(a.decided_by, entry.id, `Approved by ${a.decided_by} in Orangebox (${entry.id}).`);
     }
-    if (a?.status === "denied") {
+    const staleDenial = a?.status === "denied" && Date.now() - (Date.parse(a.decided_at || "") || Date.now()) > APPROVAL_USE_MS;
+    if (staleDenial) forget();  // a denial nobody heard about for an hour: ask afresh
+    if (a?.status === "denied" && !staleDenial) {
       forget();
       await sendEvent(cfg, baseEvent(cfg, hook, {
         input: { from: operator(), channel: "Claude Code", subject: d.line, project: projectOf(hook), tool, ...d.what },
@@ -643,11 +668,18 @@ async function onPre(cfg, hook) {
       }));
       return deny(`Orangebox: ${a.decided_by} denied this${said(a.reason)}. Do not run it or work around it; tell the user.${NO_BYPASS}`);
     }
-    // expired, withdrawn or approved too long ago: ask again (the new request replaces this entry)
+    // expired, withdrawn, or approved or denied too long ago: ask again (the new request replaces this entry)
   }
 
   const project = projectOf(hook);
   const branch = gitBranch(hook.cwd);
+  // Ask and wait: give a person up to the agent's wait time to answer, always stopping before Claude Code's
+  // own limit on the hook; the request closes when the wait ends. Deny and queue (and an older Orangebox,
+  // which gets a minute): the request stays open for the configured time, for a later retry.
+  const asking = status.mode === "ask";
+  const waitMs = asking ? Math.min(15, status.wait_minutes || 10) * 60_000 : 60_000;
+  const until = Math.min(Date.now() + waitMs, STARTED + HOOK_BUDGET_MS);
+  const waitMin = Math.max(1, Math.round((until - Date.now()) / 60_000));
   let a;
   try {
     a = await api(cfg, "POST", "/api/approvals", {
@@ -661,7 +693,7 @@ async function onPre(cfg, hook) {
       rule_checked: ruleChecks,
       if_approved: clip(tool === "Bash" ? `Claude Code runs exactly: ${mask(input.command)}` : `Claude Code goes ahead: ${d.line}`, 300),
       if_denied: "Nothing is run. Claude Code is told it was denied and stops.",
-      expires_in_minutes: cfg.minutes,
+      expires_in_minutes: asking ? Math.max(1, Math.ceil((until - Date.now()) / 60_000)) : cfg.minutes,
       endpoint: endpointInfo(),
     });
   } catch (err) {
@@ -688,10 +720,6 @@ async function onPre(cfg, hook) {
     return deny(`Orangebox refused this and queued it for a person's review (${rules.map((r) => `${r.id}: ${r.rule}`).join("; ")}). Request: ${a.url} . Tell the user; once a person approves it there (it stays open ${cfg.minutes} min), they can ask you to try again.${NO_BYPASS}`);
   }
 
-  // Ask and wait: give a person up to the agent's wait time (a minute on an older Orangebox) to answer,
-  // and always stop before Claude Code's own limit on the hook.
-  const waitMs = status.mode === "ask" ? Math.min(15, status.wait_minutes || 10) * 60_000 : 60_000;
-  const until = Math.min(Date.now() + waitMs, STARTED + HOOK_BUDGET_MS);
   for (;;) {
     const left = until - Date.now();
     if (left < 3000) break;
@@ -712,6 +740,19 @@ async function onPre(cfg, hook) {
       }));
       return deny(`Orangebox: ${now.decided_by || "nobody"} ${now.status} this${said(now.reason)}. Do not run it; tell the user.${NO_BYPASS}`);
     }
+  }
+  if (asking) {  // nobody answered in time: close the request, so nobody approves what no one waits for
+    const why = `Nobody answered within ${waitMin} min; Claude Code stopped waiting.`;
+    await api(cfg, "POST", `/api/approvals/${encodeURIComponent(a.approval_id)}/withdraw`, { reason: why }, 4000).catch(() => null);
+    forget();
+    await sendEvent(cfg, baseEvent(cfg, hook, {
+      input: { from: operator(), channel: "Claude Code", subject: d.line, project, tool, ...d.what },
+      decision: { category: "Claude Code", action: rules[0].action, priority: "high" },
+      reasoning: `Not run: nobody answered within ${waitMin} min (${a.approval_id}).`,
+      rule_checked: rules.map((r) => ({ rule_id: r.id, rule: r.rule, passed: true, detail: `No answer within ${waitMin} min; request closed; not run.` })),
+      authorization: { type: "none" }, outcome: "blocked",
+    }));
+    return deny(`Orangebox: nobody answered within ${waitMin} min, so the request (${rules.map((r) => r.id).join(", ")}) was closed and this was not run. Tell the user; they can ask you to try again when someone is there to approve it.${NO_BYPASS}`);
   }
   return deny(`Orangebox: this needs a person's approval (${rules.map((r) => r.id).join(", ")}). Request sent: ${a.url} . Tell the user to approve it there (it stays open ${cfg.minutes} min), then ask you to try again.${NO_BYPASS}`);
 }

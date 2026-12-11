@@ -10,7 +10,7 @@ Every action recorded · risky actions approved by a person · a kill switch whe
 <br>
 
 <img src="https://img.shields.io/badge/Claude_Code-plugin-D97757?style=for-the-badge&logo=claude&logoColor=white" alt="Claude Code plugin">
-<img src="https://img.shields.io/badge/version-0.3.2-a94a22?style=for-the-badge" alt="Version 0.3.2">
+<img src="https://img.shields.io/badge/version-0.3.3-a94a22?style=for-the-badge" alt="Version 0.3.3">
 <img src="https://img.shields.io/badge/Node.js-18%2B-5FA04E?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Node.js 18+">
 <img src="https://img.shields.io/badge/licence-MIT-2e2520?style=for-the-badge" alt="MIT licence">
 <br>
@@ -73,7 +73,7 @@ flowchart LR
     D --> E{"A person answers"}
     E -- "approve" --> F["Runs, recorded with<br>the approver's name"]
     E -- "deny" --> G["Not run. Claude is told why"]
-    E -- "no answer yet" --> H["Claude says it's waiting,<br>with the link. Retry later"]
+    E -- "no answer yet" --> H["Queued: Claude gives the link, retry later.<br>Ask and wait: closes when the wait ends"]
 ```
 
 ## 🛡️ Built-in rules

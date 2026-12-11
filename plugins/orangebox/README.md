@@ -62,12 +62,15 @@ What happens when a rule matches is the agent's **mode**, also set on the Rules 
 | Mode | What Claude Code does |
 |---|---|
 | **Deny and queue** (default) | Refuses at once and queues a request under "Waiting for you" (admins get an email). Once a person approves, ask Claude to try again. |
-| **Ask and wait** | Sends the request, shows a desktop notification, and waits up to 2 to 15 minutes for the answer. |
+| **Ask and wait** | Sends the request, shows a desktop notification, and waits up to 2 to 15 minutes for the answer. If nobody answers in time, the request closes and the action is not run; ask Claude to try again when someone can approve. |
 | **Allow and flag** | Goes ahead; the record is flagged so a person reviews it afterwards. |
 
-Denied: it's not run, and Claude is told why. Requests stay open for 30 minutes by default. An approval covers that
-one action, run once within an hour of the answer (Claude may word its retry differently; the command itself must be
-the same). Running it again, or later, asks again.
+Denied: it's not run, and Claude is told why on its next try. A denial older than an hour isn't repeated: trying again
+opens a new request. Queued requests stay open for 30 minutes by default. An approval covers that one action, run once
+within an hour of the answer (Claude may word its retry differently; the command itself must be the same). Running it
+again, or later, asks again.
+
+Kill switch: while the agent is paused, every action is refused. Once it's resumed, Claude is told on its next action.
 
 ## Settings (`/plugin configure orangebox@orangebox`)
 
@@ -76,7 +79,7 @@ the same). Running it again, or later, asks again.
 | Agent key | | required |
 | Orangebox address | `https://orangebox.eldor.lu` | change only for a self-hosted Orangebox |
 | Agent name | the key's agent name, or `claude-code` | every project is recorded under this name, with the project on each record. Give the agent a name when you create the key in Orangebox (Team & keys), or set one here |
-| Minutes to answer an approval | 30 | |
+| Minutes to answer an approval | 30 | how long a queued request (deny and queue) stays open |
 | Open approval requests in the browser | off | handy when you approve your own requests |
 | Also record reads and searches | off | |
 

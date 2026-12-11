@@ -1,7 +1,7 @@
 {
   "name": "orangebox",
   "displayName": "Orangebox",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "The black box for Claude Code: records what the agent does (never your prompts), asks a person in Orangebox before risky actions, and honours the kill switch.",
   "author": {
     "name": "Eldor Digital Advisory",
@@ -38,7 +38,7 @@
     "approval_minutes": {
       "type": "number",
       "title": "Minutes to answer an approval",
-      "description": "How long a request for a risky action stays open in Orangebox.",
+      "description": "How long a queued request for a risky action stays open in Orangebox (deny and queue). In ask and wait, the request closes when the agent's wait ends.",
       "default": 30,
       "min": 1,
       "max": 1440
