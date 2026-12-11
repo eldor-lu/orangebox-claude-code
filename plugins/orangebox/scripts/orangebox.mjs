@@ -20,7 +20,9 @@ import { homedir, hostname, platform, release, userInfo, version as osVersion } 
 import { basename, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const VERSION = "0.3.1";
+export const VERSION = "0.3.2";
+// Appended to every refusal: Claude must not coach the user around the review.
+const NO_BYPASS = " Do not offer a way around the review: don't suggest the user run it themselves (for example with ! or in their own terminal), and don't try another command for the same result.";
 const CONTACT = "https://eldor.lu/orangebox/";
 
 // ----------------------------------------------------------------------------- configuration
@@ -531,12 +533,15 @@ async function onSession(cfg, hook) {
   if (status.paused) {
     out({
       systemMessage: `Orangebox: ${cfg.agentId} is paused (kill switch) by ${status.paused_by || "an admin"}. Claude Code can't take actions until it is resumed.`,
-      hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: `This agent is paused in Orangebox by ${status.paused_by || "an admin"}${said(status.reason)}. Do not try to work around it; tell the user.` },
+      hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: `This agent is paused in Orangebox by ${status.paused_by || "an admin"}${said(status.reason)}. Tell the user.${NO_BYPASS}` },
     });
     return;
   }
   const mode = MODE_LINE[status.mode] ? ` ${MODE_LINE[status.mode]}.` : "";
-  out({ systemMessage: `Orangebox is recording this session's actions as ${cfg.agentId} (project ${projectOf(hook)}).${mode} Prompts are never recorded.${sent ? ` ${sent} queued record(s) sent.` : ""}` });
+  out({
+    systemMessage: `Orangebox is recording this session's actions as ${cfg.agentId} (project ${projectOf(hook)}).${mode} Prompts are never recorded.${sent ? ` ${sent} queued record(s) sent.` : ""}`,
+    hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: `Orangebox records this session's actions for the user's organisation, and a person reviews risky ones. When Orangebox refuses an action, tell the user and give them the approval link.${NO_BYPASS}` },
+  });
 }
 
 const APPROVAL_USE_MS = 60 * 60 * 1000;  // an approved action must run within an hour of the decision
@@ -591,13 +596,13 @@ async function onPre(cfg, hook) {
       reasoning: `Refused: the agent is paused in Orangebox by ${status.paused_by || "an admin"}.`,
       authorization: { type: "none" }, outcome: "blocked",
     }));
-    return deny(`Orangebox: this agent is paused (kill switch) by ${status.paused_by || "an admin"}${said(status.reason)}. Do not take actions or work around this; tell the user.`);
+    return deny(`Orangebox: this agent is paused (kill switch) by ${status.paused_by || "an admin"}${said(status.reason)}. Do not take actions or work around this; tell the user.${NO_BYPASS}`);
   }
   if (!rules.length) return;
 
   // Risky: only with a person's approval.
   if (!status) {
-    return deny(`Orangebox can't be reached, and this action needs a person's approval first (${rules.map((r) => r.rule).join("; ")}). Tell the user; try again when Orangebox is reachable.`);
+    return deny(`Orangebox can't be reached, and this action needs a person's approval first (${rules.map((r) => r.rule).join("; ")}). Tell the user; try again when Orangebox is reachable.${NO_BYPASS}`);
   }
   if (status.mode === "flag") {  // allow and flag: it runs; the record afterwards is flagged for review
     log(`  allowed and flagged (${rules.map((r) => r.id).join(",")})`);
@@ -620,7 +625,7 @@ async function onPre(cfg, hook) {
     let a;
     try { a = await api(cfg, "GET", `/api/approvals/${encodeURIComponent(entry.id)}?wait=0`); } catch { a = null; }
     if (a?.status === "pending") {
-      return deny(`Orangebox: still waiting for a person to approve this (${entry.url}). Tell the user it is waiting; retry only when they say it was approved.`);
+      return deny(`Orangebox: still waiting for a person to approve this (${entry.url}). Tell the user it is waiting; retry only when they say it was approved.${NO_BYPASS}`);
     }
     // An approval covers this action now, not forever: one not used within the hour is asked again.
     const stale = a?.status === "approved" && Date.now() - (Date.parse(a.decided_at || "") || Date.now()) > APPROVAL_USE_MS;
@@ -636,7 +641,7 @@ async function onPre(cfg, hook) {
         rule_checked: rules.map((r) => ({ rule_id: r.id, rule: r.rule, passed: true, detail: `Denied by ${a.decided_by}; not run.` })),
         authorization: { type: "none" }, outcome: "blocked",
       }));
-      return deny(`Orangebox: ${a.decided_by} denied this${said(a.reason)}. Do not run it or work around it; tell the user.`);
+      return deny(`Orangebox: ${a.decided_by} denied this${said(a.reason)}. Do not run it or work around it; tell the user.${NO_BYPASS}`);
     }
     // expired, withdrawn or approved too long ago: ask again (the new request replaces this entry)
   }
@@ -660,12 +665,12 @@ async function onPre(cfg, hook) {
       endpoint: endpointInfo(),
     });
   } catch (err) {
-    return deny(`Orangebox could not create the approval request (${err.message}). This action needs a person's approval; tell the user.`);
+    return deny(`Orangebox could not create the approval request (${err.message}). This action needs a person's approval; tell the user.${NO_BYPASS}`);
   }
   a.url = `${cfg.url}/approvals/${encodeURIComponent(a.approval_id)}`;  // the address the user knows, not the host's internal one
   updateApprovals(cfg, (s) => { s[fp] = { id: a.approval_id, url: a.url, at: Date.now() }; });
   if (a.status === "denied") {  // paused agents are refused at once
-    return deny(`Orangebox refused this straight away because the agent is paused${said(a.reason)}. Tell the user.`);
+    return deny(`Orangebox refused this straight away because the agent is paused${said(a.reason)}. Tell the user.${NO_BYPASS}`);
   }
 
   notify("Orangebox: approval needed", `${rules.map((r) => r.id).join(", ")} · ${d.line}`, a.url, cfg.openApprovals);
@@ -680,7 +685,7 @@ async function onPre(cfg, hook) {
       rule_checked: rules.map((r) => ({ rule_id: r.id, rule: r.rule, passed: true, detail: `Refused; queued for a person's review as ${a.approval_id}.` })),
       authorization: { type: "none" }, outcome: "blocked",
     }));
-    return deny(`Orangebox refused this and queued it for a person's review (${rules.map((r) => `${r.id}: ${r.rule}`).join("; ")}). Request: ${a.url} . Do not try another way to do the same thing. Tell the user; once a person approves it there (it stays open ${cfg.minutes} min), they can ask you to try again.`);
+    return deny(`Orangebox refused this and queued it for a person's review (${rules.map((r) => `${r.id}: ${r.rule}`).join("; ")}). Request: ${a.url} . Tell the user; once a person approves it there (it stays open ${cfg.minutes} min), they can ask you to try again.${NO_BYPASS}`);
   }
 
   // Ask and wait: give a person up to the agent's wait time (a minute on an older Orangebox) to answer,
@@ -705,10 +710,10 @@ async function onPre(cfg, hook) {
         rule_checked: rules.map((r) => ({ rule_id: r.id, rule: r.rule, passed: true, detail: `${now.status} by ${now.decided_by || "nobody"}; not run.` })),
         authorization: { type: "none" }, outcome: "blocked",
       }));
-      return deny(`Orangebox: ${now.decided_by || "nobody"} ${now.status} this${said(now.reason)}. Do not run it; tell the user.`);
+      return deny(`Orangebox: ${now.decided_by || "nobody"} ${now.status} this${said(now.reason)}. Do not run it; tell the user.${NO_BYPASS}`);
     }
   }
-  return deny(`Orangebox: this needs a person's approval (${rules.map((r) => r.id).join(", ")}). Request sent: ${a.url} . Tell the user to approve it there (it stays open ${cfg.minutes} min), then ask you to try again.`);
+  return deny(`Orangebox: this needs a person's approval (${rules.map((r) => r.id).join(", ")}). Request sent: ${a.url} . Tell the user to approve it there (it stays open ${cfg.minutes} min), then ask you to try again.${NO_BYPASS}`);
 }
 
 async function onPost(cfg, hook) {
@@ -792,7 +797,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // A bug here must never break ordinary work, but a risky action fails closed.
     let risky = false;
     try { risky = process.argv[2] === "pre" && config().key && matchRules(hook.tool_name || "", hook.tool_input || {}, hook.cwd).length > 0; } catch {}
-    if (risky) deny(`Orangebox hit an error (${err?.message || err}) while checking an action that needs a person's approval, so it was not run. Tell the user.`);
+    if (risky) deny(`Orangebox hit an error (${err?.message || err}) while checking an action that needs a person's approval, so it was not run. Tell the user.${NO_BYPASS}`);
   }
   process.exit(0);
 }

@@ -1,7 +1,7 @@
 {
   "name": "orangebox",
   "displayName": "Orangebox",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "The black box for Claude Code: records what the agent does (never your prompts), asks a person in Orangebox before risky actions, and honours the kill switch.",
   "author": {
     "name": "Eldor Digital Advisory",
