@@ -57,7 +57,8 @@ The plugin sends the request to Orangebox ("Waiting for you"; admins also get an
 on this computer, and waits up to a minute.
 If a person approves in that time, the action runs. Otherwise Claude is told the request is waiting, with the link;
 once it's approved, ask Claude to try again. Denied: it's not run, and Claude is told why. Requests stay open for
-30 minutes by default.
+30 minutes by default. An approval covers that one action, run within an hour of the answer; after that Claude
+asks again.
 
 ## Settings (`/plugin configure orangebox@orangebox`)
 
@@ -79,7 +80,7 @@ Everything, so you know exactly what leaves your machine.
 
 **Runs.** On `SessionStart`, `PreToolUse` and `PostToolUse` Claude Code runs `node scripts/orangebox.mjs`: readable
 source, no dependencies, nothing downloaded. The script may also run `git rev-parse --abbrev-ref HEAD` (the current
-branch, for the push rule), `osascript` (macOS) or `notify-send` (Linux) to show a desktop notification when an
+branch, for the push rule), `sw_vers -productVersion` (macOS only, for the OS version), `osascript` (macOS) or `notify-send` (Linux) to show a desktop notification when an
 approval is needed, and, only if you turn on *Open approval requests in the browser*, `open` / `xdg-open` / `start`
 with the approval link.
 
@@ -87,16 +88,20 @@ with the approval link.
 
 | Call | When | What |
 |---|---|---|
-| `POST /api/events` | after each recorded action | the command (secrets masked, up to 2,000 characters) or the file path and how many lines or bytes changed (never the contents), the connected tool's name and arguments (masked), the project folder name, `user@computer`, Claude Code's permission mode, Claude's own one-line description of the action, the first 8 characters of the session id, the model, token counts and estimated cost, the rule that matched and who approved |
+| `POST /api/events` | after each recorded action | the command (secrets masked, up to 2,000 characters) or the file path and how many lines or bytes changed (never the contents), the connected tool's name and arguments (masked), the project folder name, `user@computer`, the endpoint (computer name, operating system and kind of machine: workstation, server, container, Kubernetes or CI; on CI also the repository name, on Kubernetes the namespace), Claude Code's permission mode, Claude's own one-line description of the action, the first 8 characters of the session id, the model, token counts and estimated cost, the rule that matched and who approved |
 | `POST /api/approvals`, `GET /api/approvals/{id}` | before a risky action | the same, plus the git branch |
 | `GET /api/agents/{name}/status` | before actions, at most every 20 seconds | nothing; the answer says whether the agent is paused |
 
-**Never sent:** your prompts, Claude's replies, file contents, command output.
+**Never sent:** your prompts, Claude's replies, file contents, command output. Orangebox itself also notes the IP
+address each call arrives from.
 
 **Reads on your machine:** the action Claude Code hands to the hook; Claude Code's session log (its path comes from
 Claude Code), only to add up the token counts and the model of each AI response since the previous record, so the
 conversation text is neither kept nor sent; and its settings (`/plugin configure`, or the `ORANGEBOX_*` environment
-variables listed above).
+variables listed above). To tell what kind of machine it is on: `/etc/os-release`, `/.dockerenv`,
+`/run/.containerenv`, `/proc/1/cgroup`, the Kubernetes namespace file and CI environment variables (`CI`,
+`GITHUB_ACTIONS`, `GITHUB_REPOSITORY`, `GITLAB_CI`, `CI_PROJECT_PATH`, `BUILDKITE`, `JENKINS_URL`,
+`KUBERNETES_SERVICE_HOST`), checking only whether they exist or reading the names above.
 
 **Writes on your machine:** in the plugin's data folder, records waiting to be sent, open approval requests, the
 position reached in the session log and a 20-second cache of the kill switch; and `~/.orangebox/claude-code.log`, one

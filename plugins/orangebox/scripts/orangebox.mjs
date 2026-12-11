@@ -16,11 +16,11 @@
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
-import { homedir, hostname, userInfo } from "node:os";
+import { homedir, hostname, platform, release, userInfo, version as osVersion } from "node:os";
 import { basename, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const VERSION = "0.1.5";
+export const VERSION = "0.2.0";
 const CONTACT = "https://eldor.lu/orangebox/";
 
 // ----------------------------------------------------------------------------- configuration
@@ -71,6 +71,40 @@ async function readStdin() {
 function out(obj) { process.stdout.write(JSON.stringify(obj)); }
 function operator() {
   try { return `${userInfo().username}@${hostname()}`; } catch { return "unknown"; }
+}
+
+// Where Claude Code runs, so the organisation sees each machine on its Endpoints page.
+// Only names and kinds: no serial numbers, MAC addresses or network details.
+function osName() {
+  try {
+    if (platform() === "darwin") {
+      const v = execFileSync("sw_vers", ["-productVersion"], { encoding: "utf8", timeout: 1500, stdio: ["ignore", "pipe", "ignore"] }).trim();
+      return `macOS ${v}`;
+    }
+    if (platform() === "win32") return osVersion() || `Windows ${release()}`;
+    const rel = readFileSync("/etc/os-release", "utf8").match(/^PRETTY_NAME="?([^"\n]+)"?/m);
+    return rel ? rel[1] : `Linux ${release()}`;
+  } catch { return `${platform()} ${release()}`; }
+}
+function inContainer() {
+  if (existsSync("/.dockerenv") || existsSync("/run/.containerenv")) return true;
+  try { return /docker|containerd|kubepods|libpod/.test(readFileSync("/proc/1/cgroup", "utf8")); } catch { return false; }
+}
+export function endpointInfo(e = env) {
+  let host = "unknown";
+  try { host = hostname(); } catch { /* keep unknown */ }
+  const ep = { hostname: host, os: osName() };
+  if (e.GITHUB_ACTIONS) return { ...ep, kind: "ci", ...(e.GITHUB_REPOSITORY ? { id: `github-actions:${e.GITHUB_REPOSITORY}` } : {}) };
+  if (e.GITLAB_CI) return { ...ep, kind: "ci", ...(e.CI_PROJECT_PATH ? { id: `gitlab-ci:${e.CI_PROJECT_PATH}` } : {}) };
+  if (e.CI || e.BUILDKITE || e.JENKINS_URL) return { ...ep, kind: "ci" };
+  if (e.KUBERNETES_SERVICE_HOST) {
+    let ns = "";
+    try { ns = readFileSync("/var/run/secrets/kubernetes.io/serviceaccount/namespace", "utf8").trim(); } catch { /* none */ }
+    return { ...ep, kind: "kubernetes", ...(ns ? { cluster: ns } : {}) };
+  }
+  if (platform() === "linux" && inContainer()) return { ...ep, kind: "container" };
+  if (platform() === "darwin" || platform() === "win32" || e.DISPLAY || e.WAYLAND_DISPLAY) return { ...ep, kind: "workstation" };
+  return { ...ep, kind: "server" };
 }
 function projectOf(input) {
   return basename(env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd()) || "project";
@@ -262,6 +296,7 @@ function baseEvent(cfg, hook, extra) {
       ...(hook.permission_mode ? [{ source: "Claude Code permission mode", summary: hook.permission_mode }] : []),
     ],
     ...(session.model ? { usage: { model: session.model } } : {}),
+    endpoint: endpointInfo(),
     ...extra,
   };
 }
@@ -393,6 +428,7 @@ async function onSession(cfg, hook) {
   out({ systemMessage: `Orangebox is recording this session's actions as ${cfg.agentId} (project ${projectOf(hook)}). Prompts are never recorded.${sent ? ` ${sent} queued record(s) sent.` : ""}` });
 }
 
+const APPROVAL_USE_MS = 60 * 60 * 1000;  // an approved action must run within an hour of the decision
 function approvalsFile(cfg) { return join(cfg.dataDir, "approvals.json"); }
 function fingerprint(hook) {
   return createHash("sha256").update(`${projectOf(hook)}\n${hook.tool_name}\n${JSON.stringify(hook.tool_input || {})}`).digest("hex").slice(0, 24);
@@ -438,7 +474,9 @@ async function onPre(cfg, hook) {
     if (a?.status === "pending") {
       return deny(`Orangebox: still waiting for a person to approve this (${entry.url}). Tell the user it is waiting; retry only when they say it was approved.`);
     }
-    if (a?.status === "approved") {
+    // An approval covers this action now, not forever: one not used within the hour is asked again.
+    const stale = a?.status === "approved" && Date.now() - (Date.parse(a.decided_at || "") || Date.now()) > APPROVAL_USE_MS;
+    if (a?.status === "approved" && !stale) {
       state[fp] = { ...entry, approved: { approver: a.decided_by, evidence: `Orangebox approval ${entry.id}` } };
       writeJson(approvalsFile(cfg), state);
       return out({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: `Approved by ${a.decided_by} in Orangebox (${entry.id}).` } });
@@ -455,7 +493,7 @@ async function onPre(cfg, hook) {
       }));
       return deny(`Orangebox: ${a.decided_by} denied this${said(a.reason)}. Do not run it or work around it; tell the user.`);
     }
-    delete state[fp];  // expired or withdrawn: ask again
+    delete state[fp];  // expired, withdrawn or approved too long ago: ask again
   }
 
   const project = projectOf(hook);
@@ -473,6 +511,7 @@ async function onPre(cfg, hook) {
       if_approved: clip(tool === "Bash" ? `Claude Code runs exactly: ${mask(input.command)}` : `Claude Code goes ahead: ${d.line}`, 300),
       if_denied: "Nothing is run. Claude Code is told it was denied and stops.",
       expires_in_minutes: cfg.minutes,
+      endpoint: endpointInfo(),
     });
   } catch (err) {
     return deny(`Orangebox could not create the approval request (${err.message}). This action needs a person's approval; tell the user.`);

@@ -10,7 +10,7 @@ Every action recorded · risky actions approved by a person · a kill switch whe
 <br>
 
 <img src="https://img.shields.io/badge/Claude_Code-plugin-D97757?style=for-the-badge&logo=claude&logoColor=white" alt="Claude Code plugin">
-<img src="https://img.shields.io/badge/version-0.1.5-a94a22?style=for-the-badge" alt="Version 0.1.5">
+<img src="https://img.shields.io/badge/version-0.2.0-a94a22?style=for-the-badge" alt="Version 0.2.0">
 <img src="https://img.shields.io/badge/Node.js-18%2B-5FA04E?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Node.js 18+">
 <img src="https://img.shields.io/badge/licence-MIT-2e2520?style=for-the-badge" alt="MIT licence">
 <br>
@@ -39,6 +39,7 @@ Every action recorded · risky actions approved by a person · a kill switch whe
 | 📼 | **Records every action:** the commands Claude Code runs, the files it edits or creates, actions in connected tools. Each with the project, who ran it and Claude's own one-line reason. |
 | ✋ | **Asks a person first** before risky actions: pushing to `main`, `rm -rf`, dropping tables, destroying cloud resources, touching `.env` and keys, publishing packages. |
 | 🛑 | **Kill switch:** an admin pauses the agent in Orangebox and every action is refused until it is resumed. |
+| 🖥️ | **Where it ran:** each laptop, server, container or CI runner shows up on the Endpoints page; the first action from a new one is flagged. |
 | 💶 | **Tokens and cost** of the AI calls behind each action, at API list prices. |
 | 📄 | **Audit-ready:** append-only records and a PDF report in one click, in Orangebox. |
 
