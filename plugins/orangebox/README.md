@@ -40,7 +40,8 @@ Then, inside Claude Code, enter your key (stored in your system's secure credent
 /plugin configure orangebox@orangebox
 ```
 
-Or set `ORANGEBOX_API_KEY` in the environment Claude Code runs in (handy for CI).
+Or set `ORANGEBOX_API_KEY` in the environment Claude Code runs in (handy for CI). In containers whose hostname changes at every
+start, set `ORANGEBOX_ENDPOINT_ID` (e.g. `dev-container`) so they show as one endpoint in Orangebox.
 
 ## What needs a person's approval
 

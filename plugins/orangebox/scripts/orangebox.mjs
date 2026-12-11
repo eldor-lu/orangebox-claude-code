@@ -20,7 +20,7 @@ import { homedir, hostname, platform, release, userInfo, version as osVersion } 
 import { basename, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.2.1";
 const CONTACT = "https://eldor.lu/orangebox/";
 
 // ----------------------------------------------------------------------------- configuration
@@ -93,9 +93,9 @@ function inContainer() {
 export function endpointInfo(e = env) {
   let host = "unknown";
   try { host = hostname(); } catch { /* keep unknown */ }
-  const ep = { hostname: host, os: osName() };
-  if (e.GITHUB_ACTIONS) return { ...ep, kind: "ci", ...(e.GITHUB_REPOSITORY ? { id: `github-actions:${e.GITHUB_REPOSITORY}` } : {}) };
-  if (e.GITLAB_CI) return { ...ep, kind: "ci", ...(e.CI_PROJECT_PATH ? { id: `gitlab-ci:${e.CI_PROJECT_PATH}` } : {}) };
+  const ep = { hostname: host, os: osName(), ...(e.ORANGEBOX_ENDPOINT_ID ? { id: e.ORANGEBOX_ENDPOINT_ID } : {}) };
+  if (e.GITHUB_ACTIONS) return { kind: "ci", ...(e.GITHUB_REPOSITORY ? { id: `github-actions:${e.GITHUB_REPOSITORY}` } : {}), ...ep };
+  if (e.GITLAB_CI) return { kind: "ci", ...(e.CI_PROJECT_PATH ? { id: `gitlab-ci:${e.CI_PROJECT_PATH}` } : {}), ...ep };
   if (e.CI || e.BUILDKITE || e.JENKINS_URL) return { ...ep, kind: "ci" };
   if (e.KUBERNETES_SERVICE_HOST) {
     let ns = "";
