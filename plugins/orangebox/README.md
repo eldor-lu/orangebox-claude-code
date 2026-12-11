@@ -43,7 +43,7 @@ Then, inside Claude Code, enter your key (stored in your system's secure credent
 Or set `ORANGEBOX_API_KEY` in the environment Claude Code runs in (handy for CI). In containers whose hostname changes at every
 start, set `ORANGEBOX_ENDPOINT_ID` (e.g. `dev-container`) so they show as one endpoint in Orangebox.
 
-## What needs a person's approval
+## What a person must allow
 
 | Rule | Example |
 |---|---|
@@ -54,12 +54,19 @@ start, set `ORANGEBOX_ENDPOINT_ID` (e.g. `dev-container`) so they show as one en
 | G5 Read or change secret files | `.env`, `*.pem`, `id_rsa`, `credentials.json` (not `.env.example`) |
 | G6 Publish packages, images or releases | `npm publish`, `docker push`, `gh release create` |
 
-The plugin sends the request to Orangebox ("Waiting for you"; admins also get an email), shows a desktop notification
-on this computer, and waits up to a minute.
-If a person approves in that time, the action runs. Otherwise Claude is told the request is waiting, with the link;
-once it's approved, ask Claude to try again. Denied: it's not run, and Claude is told why. Requests stay open for
-30 minutes by default. An approval covers that one action, run within an hour of the answer; after that Claude
-asks again.
+Your organisation can add its own rules and switch built-in ones off (admins only, with a reason) on the
+**Rules** page in Orangebox. The plugin picks up changes within 20 seconds.
+
+What happens when a rule matches is the agent's **mode**, also set on the Rules page:
+
+| Mode | What Claude Code does |
+|---|---|
+| **Deny and queue** (default) | Refuses at once and queues a request under "Waiting for you" (admins get an email). Once a person approves, ask Claude to try again. |
+| **Ask and wait** | Sends the request, shows a desktop notification, and waits up to 2 to 15 minutes for the answer. |
+| **Allow and flag** | Goes ahead; the record is flagged so a person reviews it afterwards. |
+
+Denied: it's not run, and Claude is told why. Requests stay open for 30 minutes by default. An approval covers that
+one action, run within an hour of the answer; after that Claude asks again.
 
 ## Settings (`/plugin configure orangebox@orangebox`)
 

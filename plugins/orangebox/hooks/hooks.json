@@ -4,7 +4,15 @@
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/orangebox.mjs", "session"], "timeout": 15 }
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/orangebox.mjs",
+              "session"
+            ],
+            "timeout": 15
+          }
         ]
       }
     ],
@@ -12,7 +20,15 @@
       {
         "matcher": "*",
         "hooks": [
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/orangebox.mjs", "pre"], "timeout": 90 }
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/orangebox.mjs",
+              "pre"
+            ],
+            "timeout": 960
+          }
         ]
       }
     ],
@@ -20,7 +36,15 @@
       {
         "matcher": "*",
         "hooks": [
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/orangebox.mjs", "post"], "async": true }
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/orangebox.mjs",
+              "post"
+            ],
+            "async": true
+          }
         ]
       }
     ]

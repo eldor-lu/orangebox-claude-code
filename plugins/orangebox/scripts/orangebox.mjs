@@ -20,7 +20,7 @@ import { homedir, hostname, platform, release, userInfo, version as osVersion } 
 import { basename, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const VERSION = "0.2.2";
+export const VERSION = "0.3.0";
 const CONTACT = "https://eldor.lu/orangebox/";
 
 // ----------------------------------------------------------------------------- configuration
@@ -189,10 +189,35 @@ export const RULES = [
   },
 ];
 
-export function matchRules(tool, input, cwd) {
+const FILE_TOOLS = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"];
+
+/** The organisation's own rules (Orangebox → Rules), as the plugin checks them: case-insensitive. */
+export function customRules(policy) {
+  return (policy?.custom || []).flatMap((c) => {
+    let hit;
+    if (c.match === "regex") {
+      let re;
+      try { re = new RegExp(c.pattern, "i"); } catch { return []; }
+      hit = (text) => re.test(text);
+    } else {
+      const needle = String(c.pattern || "").toLowerCase();
+      if (!needle) return [];
+      hit = (text) => text.toLowerCase().includes(needle);
+    }
+    const subject = (t, i) =>
+      c.target === "command" ? (t === "Bash" ? i.command || "" : null)
+        : c.target === "file" ? (FILE_TOOLS.includes(t) ? i.file_path || i.notebook_path || "" : null)
+          : `${t} ${JSON.stringify(i)}`;
+    return [{ id: c.id, action: "custom_rule", rule: c.rule, test: (t, i) => { const x = subject(t, i); return x !== null && hit(x); } }];
+  });
+}
+
+/** Rules that match this action: the built-in ones that are on in Orangebox, and the organisation's own. */
+export function matchRules(tool, input, cwd, policy = null) {
   let branch;
   const ctx = { branch: () => (branch === undefined ? (branch = gitBranch(cwd)) : branch) };
-  return RULES.filter((r) => { try { return r.test(tool, input || {}, ctx); } catch { return false; } });
+  const on = RULES.filter((r) => policy?.builtin?.[r.id] !== false);
+  return [...on, ...customRules(policy)].filter((r) => { try { return r.test(tool, input || {}, ctx); } catch { return false; } });
 }
 
 // What counts as an action worth recording.
@@ -276,14 +301,27 @@ async function flushQueue(cfg, max = 100) {
 }
 
 /** The kill switch, asked at most every 20 seconds. */
+/** The agent's policy from Orangebox: paused or not, which rules are on, its own rules, and its mode
+ * (deny / ask / flag). Cached for 20 seconds. An older Orangebox only says whether the agent is paused. */
 async function agentStatus(cfg) {
   const file = join(cfg.dataDir, "status.json");
   const cached = readJson(file, null);
-  if (cached && Date.now() - cached.at < 20_000) return cached.status;
-  const status = await api(cfg, "GET", `/api/agents/${encodeURIComponent(cfg.agentId)}/status`, null, 4000);
-  writeJson(file, { at: Date.now(), status });
+  if (cached && cached.agent === cfg.agentId && Date.now() - cached.at < 20_000) return cached.status;
+  let status;
+  try {
+    status = await api(cfg, "GET", `/api/policy?agent_id=${encodeURIComponent(cfg.agentId)}`, null, 4000);
+  } catch (err) {
+    if (err?.status !== 404) throw err;
+    status = { ...(await api(cfg, "GET", `/api/agents/${encodeURIComponent(cfg.agentId)}/status`, null, 4000)), mode: "legacy" };
+  }
+  writeJson(file, { at: Date.now(), agent: cfg.agentId, status });
   return status;
 }
+const MODE_LINE = {
+  deny: "Risky actions are refused and queued for a person's review",
+  ask: "Risky actions wait for a person's approval",
+  flag: "Risky actions go ahead and are flagged for review",
+};
 
 function baseEvent(cfg, hook, extra) {
   const session = readJson(join(cfg.dataDir, "sessions", `${hook.session_id}.json`), {});
@@ -427,7 +465,8 @@ async function onSession(cfg, hook) {
     });
     return;
   }
-  out({ systemMessage: `Orangebox is recording this session's actions as ${cfg.agentId} (project ${projectOf(hook)}). Prompts are never recorded.${sent ? ` ${sent} queued record(s) sent.` : ""}` });
+  const mode = MODE_LINE[status.mode] ? ` ${MODE_LINE[status.mode]}.` : "";
+  out({ systemMessage: `Orangebox is recording this session's actions as ${cfg.agentId} (project ${projectOf(hook)}).${mode} Prompts are never recorded.${sent ? ` ${sent} queued record(s) sent.` : ""}` });
 }
 
 const APPROVAL_USE_MS = 60 * 60 * 1000;  // an approved action must run within an hour of the decision
@@ -443,11 +482,11 @@ async function onPre(cfg, hook) {
   if (!cfg.key) return;  // not set up: Claude Code works as usual
   const tool = hook.tool_name || "";
   const input = hook.tool_input || {};
-  const rules = matchRules(tool, input, hook.cwd);
 
-  // Kill switch: a paused agent takes no actions.
+  // The policy from Orangebox (also the kill switch). Offline: every built-in rule applies.
   let status = null;
   try { status = await agentStatus(cfg); } catch { status = null; }
+  const rules = matchRules(tool, input, hook.cwd, status);
   if (status?.paused && (shouldRecord(tool, { recordReads: false }) || rules.length)) {
     const d = describe(tool, input, hook.cwd);
     await sendEvent(cfg, baseEvent(cfg, hook, {
@@ -463,6 +502,10 @@ async function onPre(cfg, hook) {
   // Risky: only with a person's approval.
   if (!status) {
     return deny(`Orangebox can't be reached, and this action needs a person's approval first (${rules.map((r) => r.rule).join("; ")}). Tell the user; try again when Orangebox is reachable.`);
+  }
+  if (status.mode === "flag") {  // allow and flag: it runs; the record afterwards is flagged for review
+    log(`  allowed and flagged (${rules.map((r) => r.id).join(",")})`);
+    return;
   }
   const fp = fingerprint(hook);
   const state = readJson(approvalsFile(cfg), {});
@@ -528,8 +571,21 @@ async function onPre(cfg, hook) {
   notify("Orangebox: approval needed", `${rules.map((r) => r.id).join(", ")} · ${d.line}`, a.url, cfg.openApprovals);
   log(`  approval requested ${a.approval_id} (${rules.map((r) => r.id).join(",")})`);
 
-  // Give a person a minute to answer right away; otherwise don't block the session.
-  for (let n = 0; n < 2; n++) {
+  // Deny and queue: refuse now; a person reviews the request, and Claude may retry once it is approved.
+  if (status.mode === "deny") {
+    await sendEvent(cfg, baseEvent(cfg, hook, {
+      input: { from: operator(), channel: "Claude Code", subject: d.line, project, tool, ...d.what },
+      decision: { category: "Claude Code", action: rules[0].action, priority: "high" },
+      reasoning: `Refused and queued for review (${a.approval_id}): ${rules.map((r) => r.rule).join("; ")}.`,
+      rule_checked: rules.map((r) => ({ rule_id: r.id, rule: r.rule, passed: true, detail: `Refused; queued for a person's review as ${a.approval_id}.` })),
+      authorization: { type: "none" }, outcome: "blocked",
+    }));
+    return deny(`Orangebox refused this and queued it for a person's review (${rules.map((r) => `${r.id}: ${r.rule}`).join("; ")}). Request: ${a.url} . Do not try another way to do the same thing. Tell the user; once a person approves it there (it stays open ${cfg.minutes} min), they can ask you to try again.`);
+  }
+
+  // Ask and wait: give a person up to the agent's wait time (a minute on an older Orangebox) to answer.
+  const rounds = status.mode === "ask" ? Math.max(1, Math.ceil(Math.min(15, status.wait_minutes || 10) * 60 / 25)) : 2;
+  for (let n = 0; n < rounds; n++) {
     let now;
     try { now = await api(cfg, "GET", `/api/approvals/${a.approval_id}?wait=25`, null, 40_000); } catch { break; }
     if (now.status === "approved") {
@@ -556,10 +612,12 @@ async function onPre(cfg, hook) {
 async function onPost(cfg, hook) {
   if (!cfg.key) return;
   const tool = hook.tool_name || "";
-  if (!shouldRecord(tool, cfg)) return;
   const input = hook.tool_input || {};
+  let policy = null;
+  try { policy = await agentStatus(cfg); } catch { policy = null; }
+  const rules = matchRules(tool, input, hook.cwd, policy);
+  if (!shouldRecord(tool, cfg) && !rules.length) return;  // a read a rule covers (e.g. .env) is always recorded
   const d = describe(tool, input, hook.cwd);
-  const rules = matchRules(tool, input, hook.cwd);
   const fp = fingerprint(hook);
   const state = readJson(approvalsFile(cfg), {});
   const approved = state[fp]?.approved;
@@ -574,7 +632,9 @@ async function onPost(cfg, hook) {
     reasoning: clip(mask(input.description || `Claude Code: ${d.line}`), 2000),
     rule_checked: rules.map((r) => ({
       rule_id: r.id, rule: r.rule, passed: Boolean(approved),
-      detail: approved ? `Approved by ${approved.approver} in Orangebox.` : "Ran without an approval recorded by Orangebox.",
+      detail: approved ? `Approved by ${approved.approver} in Orangebox.`
+        : policy?.mode === "flag" ? "Allowed without asking (mode: allow and flag); flagged for a person's review."
+          : "Ran without an approval recorded by Orangebox.",
     })),
     authorization: approved
       ? { type: "human", approver: approved.approver, evidence: approved.evidence }

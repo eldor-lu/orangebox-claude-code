@@ -10,7 +10,7 @@ Every action recorded · risky actions approved by a person · a kill switch whe
 <br>
 
 <img src="https://img.shields.io/badge/Claude_Code-plugin-D97757?style=for-the-badge&logo=claude&logoColor=white" alt="Claude Code plugin">
-<img src="https://img.shields.io/badge/version-0.2.2-a94a22?style=for-the-badge" alt="Version 0.2.2">
+<img src="https://img.shields.io/badge/version-0.3.0-a94a22?style=for-the-badge" alt="Version 0.3.0">
 <img src="https://img.shields.io/badge/Node.js-18%2B-5FA04E?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Node.js 18+">
 <img src="https://img.shields.io/badge/licence-MIT-2e2520?style=for-the-badge" alt="MIT licence">
 <br>
@@ -37,7 +37,8 @@ Every action recorded · risky actions approved by a person · a kill switch whe
 | | |
 |:---:|---|
 | 📼 | **Records every action:** the commands Claude Code runs, the files it edits or creates, actions in connected tools. Each with the project, who ran it and Claude's own one-line reason. |
-| ✋ | **Asks a person first** before risky actions: pushing to `main`, `rm -rf`, dropping tables, destroying cloud resources, touching `.env` and keys, publishing packages. |
+| ✋ | **Stops risky actions** for a person: pushing to `main`, `rm -rf`, dropping tables, destroying cloud resources, touching `.env` and keys, publishing packages. Refused and queued, asked and waited for, or allowed and flagged: your choice, per agent. |
+| 🧩 | **Your own rules** on top, set in Orangebox: e.g. "no deploys to production" or "hands off the payments code". |
 | 🛑 | **Kill switch:** an admin pauses the agent in Orangebox and every action is refused until it is resumed. |
 | 🖥️ | **Where it ran:** each laptop, server, container or CI runner shows up on the Endpoints page; the first action from a new one is flagged. |
 | 💶 | **Tokens and cost** of the AI calls behind each action, at API list prices. |
@@ -66,14 +67,19 @@ Then, inside Claude Code, enter your Orangebox agent key (kept in your system's 
 flowchart LR
     A["Claude Code wants to run<br>git push origin main"] --> B{"Risky?"}
     B -- "no" --> C["Runs, and is recorded"]
-    B -- "yes" --> D["Request in Orangebox<br>+ email + desktop notification"]
+    B -- "yes" --> M{"Agent's mode"}
+    M -- "allow and flag" --> K["Runs, flagged<br>for review"]
+    M -- "deny and queue /<br>ask and wait" --> D["Request in Orangebox<br>+ email + notification"]
     D --> E{"A person answers"}
     E -- "approve" --> F["Runs, recorded with<br>the approver's name"]
     E -- "deny" --> G["Not run. Claude is told why"]
     E -- "no answer yet" --> H["Claude says it's waiting,<br>with the link. Retry later"]
 ```
 
-## 🛡️ What needs a person's approval
+## 🛡️ Built-in rules
+
+On for every organisation. Admins can switch one off in Orangebox (**Rules**), with a reason that is logged, and add
+their own rules alongside.
 
 | Rule | What | Example |
 |:---:|---|---|
